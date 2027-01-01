@@ -215,7 +215,7 @@ final class QueueFixture implements AutoCloseable
     final TestRows rows = new TestRows();
     /** The nonces of the vector indexes of the shards that {@link #addShard} adds. */
     List<String> vectorIndexes = List.of();
-    private int nextDirectory;
+    int nextDirectory;
     PathTree vectorPaths = PathTree.EMPTY;
     /** Of every shard that {@link #addShard} adds, when they share a data directory. */
     DirectoryViews sharedViews;
@@ -549,13 +549,16 @@ final class QueueFixture implements AutoCloseable
         return table;
     }
 
-    /** Opens the queue of another table with one shard, which the caller closes. */
-    TableQueues openTable(String name, Shard shard)
+    /** Opens the queues of another table with these shards, which the caller closes. */
+    TableQueues openTable(String name, Shard... shards)
     {
         TableQueues queues = new TableQueues(name, pool, writes.register(name, tableMinimum),
                                              refreshes.register(name, 0), builds.register(name, 0),
                                              new MemtableEpochs(0, memtables), COLUMN, rows, metrics);
-        queues.open(List.of(shard.queue), PARTITIONER);
+        List<ShardQueue> opened = new ArrayList<>();
+        for (Shard shard : shards)
+            opened.add(shard.queue);
+        queues.open(opened, PARTITIONER);
         return queues;
     }
 

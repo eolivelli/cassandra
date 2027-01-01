@@ -16,15 +16,22 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.file.FileSystems;
 import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.ArrayDeque;
 import java.util.Arrays;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Queue;
 import java.util.Random;
 import java.util.Set;
+import java.util.concurrent.TimeUnit;
 import java.util.function.LongConsumer;
+import java.util.stream.Stream;
 
 import org.junit.After;
+import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -35,7 +42,12 @@ import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.fault.Fault;
+import org.apache.cassandra.index.json.fault.FaultyFileSystem;
+import org.apache.cassandra.index.json.fault.FileFaults;
+import org.apache.cassandra.distributed.shared.WithProperties;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -59,10 +71,19 @@ public class VectorStoreTest
     private int boot;
     private String openBefore;
 
+    private static WithProperties properties;
+
     @BeforeClass
     public static void setUp()
     {
         DatabaseDescriptor.daemonInitialization();
+        properties = FaultyFileSystem.properties();
+    }
+
+    @AfterClass
+    public static void restoreProperties()
+    {
+        properties.close();
     }
 
     @Before
@@ -123,6 +144,12 @@ public class VectorStoreTest
     private void change(LiveChange change) throws IOException
     {
         store.liveness(() -> change);
+    }
+
+    /** As a refresh does it. */
+    private void refresh(LiveChange change) throws IOException
+    {
+        store.replace(store.next(store.resolve(change)));
     }
 
     private void setLive(long... live) throws IOException
@@ -335,32 +362,386 @@ public class VectorStoreTest
             assertThat(store.isNamedVectorHere(added[0][i])).isTrue();
     }
 
-    @Test
-    public void testTheSegmentIsMadeAgainWhenTooManyAreLive() throws IOException
+    /** The hook runs once, at the first time that the store comes to the point. */
+    private void once(VectorStore.Point point, VectorStore.Hook hook)
     {
-        long[][] added = new long[1][];
-        boolean[] isSet = new boolean[1];
-        open(HEAP, 5, 30, (id, token) -> {
-            if (id == added[0][39] && !isSet[0])
+        boolean[] isDone = new boolean[1];
+        store.hook = at -> {
+            if (at == point && !isDone[0])
             {
-                isSet[0] = true;
-                try
-                {
-                    setLive(Arrays.copyOf(added[0], 6));
-                }
-                catch (IOException e)
-                {
-                    throw new AssertionError(e);
-                }
+                isDone[0] = true;
+                hook.at(at);
             }
-            return false;
-        });
-        added[0] = add(40);
-        steps.runAll();
+        };
+    }
+
+    /** Those that a freeze leaves out come back under their ids, in a log of their own, and the segment stays. */
+    @Test
+    public void testMoreVectorsThanTheQueueHoldsAreLiveAgain() throws IOException
+    {
+        open(HEAP, 5, 30, NONE_HELD);
+        long[] added = add(40);
+        int[] segments = new int[1];
+        boolean[] isLive = new boolean[1];
+        store.hook = point -> {
+            if (point != VectorStore.Point.SEGMENT_WRITTEN)
+                return;
+            segments[0]++;
+            if (!isLive[0])
+                setLive(Arrays.copyOf(added, 6));
+            isLive[0] = true;
+        };
+        while (store.freezes() == 0)
+            assertThat(steps.runOne()).isTrue();
         assertThat(live()).hasSize(6);
-        assertThat(stored()).isEqualTo(6);
+        assertThat(VectorTester.stored(store)).hasSize(6);
+        // more than the queue holds wait, as after a restart
+        assertThat(store.queued()).isEqualTo(6);
+        assertThat(store.isFull()).isTrue();
+        // in the log of the graph that takes writes come the others
+        long[] later = add(3);
+        setLive(later);
+        steps.runAll();
+        assertThat(segments[0]).isEqualTo(2);
         assertThat(store.queued()).isZero();
+        assertThat(live()).hasSize(9);
+        VectorTester.crash(store);
+        reopen(5, 30, NONE_HELD);
+        assertThat(VectorTester.stored(store)).hasSizeGreaterThanOrEqualTo(6);
+    }
+
+    /** A try that fails after it has written vectors to another log: no try after it stores them twice. */
+    @Test
+    public void testAFreezeThatFailsAfterItHasWrittenVectorsAgain() throws IOException
+    {
+        for (int count : new int[]{ 2, 12 })
+        {
+            if (store != null)
+                after();
+            open(HEAP, 5, 30, NONE_HELD);
+            long[] added = add(40);
+            long[] again = Arrays.copyOf(added, count);
+            boolean[] fails = { true };
+            store.hook = point -> {
+                if (point == VectorStore.Point.SEGMENT_WRITTEN)
+                    setLive(again);
+                if (point == VectorStore.Point.LIVE_AGAIN_WRITTEN && fails[0])
+                {
+                    fails[0] = false;
+                    throw new IOException("test");
+                }
+            };
+            steps.runAll();
+            assertThat(steps.retries).hasSize(1);
+            assertThat(live()).hasSize(count);
+            steps.retries.remove().run();
+            steps.runAll();
+            assertThat(store.freezes()).isPositive();
+            assertThat(live()).hasSize(count);
+            assertThat(VectorTester.stored(store)).hasSize(count);
+        }
+    }
+
+    /** Both logs have the vectors when the node stops before the manifest: they are replayed once. */
+    @Test
+    public void testAStopAfterAFreezeHasWrittenVectorsAgain() throws IOException
+    {
+        for (int count : new int[]{ 2, 12 })
+        {
+            if (store != null)
+                after();
+            open(HEAP, 5, 30, NONE_HELD);
+            // those of the round before are in the same directory
+            Set<Long> all = VectorTester.stored(store);
+            long[] added = add(40);
+            long[] again = Arrays.copyOf(added, count);
+            for (long id : added)
+                all.add(id);
+            store.sync();
+            store.hook = point -> {
+                if (point == VectorStore.Point.SEGMENT_WRITTEN)
+                    setLive(again);
+                if (point == VectorStore.Point.LIVE_AGAIN_WRITTEN)
+                    throw new IOException("test");
+            };
+            steps.runAll();
+            VectorTester.crash(store);
+            reopen(1000, 1000, NONE_HELD);
+            assertThat(VectorTester.stored(store)).isEqualTo(all);
+            setLive(again);
+            assertThat(live()).hasSize(count);
+            steps.runAll();
+            VectorView view = store.acquire();
+            for (VectorTester.Found each : VectorTester.live(view).values())
+                assertThat(VectorTester.search(view, each.vector, count)).hasSize(count);
+            view.release();
+        }
+    }
+
+    /** Until the documents have said what is live, nothing is taken for dead. */
+    @Test
+    public void testAFreezeBeforeTheFirstPass() throws IOException
+    {
+        open(HEAP, 1000, 1000, NONE_HELD);
+        add(30);
+        store.sync();
+        VectorTester.crash(store);
+        reopen(1000, 30, NONE_HELD);
+        steps.runAll();
         assertThat(VectorTester.segments(store)).isEqualTo(1);
+        assertThat(stored()).isEqualTo(30);
+        // a refresh that no view showed during the pass is not in what it read
+        VectorStore.Writer writer = new VectorStore.Writer()
+        {
+            @Override
+            public void forEachWaiting(LongConsumer ids)
+            {
+            }
+
+            @Override
+            public void mayGoOn()
+            {
+            }
+        };
+        store.addWriter(writer);
+        once(VectorStore.Point.PASS_READ, point -> store.refreshNotShown(writer));
+        setLive();
+        add(30);
+        steps.runAll();
+        assertThat(stored()).isEqualTo(60);
+        store.livenessOf(writer, LiveChange::new);
+        add(30);
+        steps.runAll();
+        assertThat(stored()).isEqualTo(60);
+    }
+
+    /** Fails as often as the test says, before the view is there. */
+    private final class FailingPublisher implements VectorStore.Publisher
+    {
+        int failures;
+
+        @Override
+        public synchronized void publish(VectorStore store, VectorStore.Update update) throws IOException
+        {
+            if (failures > 0)
+            {
+                failures--;
+                throw new IOException("test");
+            }
+            update.prepare();
+            store.replace(store.next(update));
+        }
+    }
+
+    @Test
+    public void testPublicationsThatFail() throws IOException
+    {
+        open(HEAP, 1000, 30, VectorStore.HeldVectors.ALL);
+        FailingPublisher publisher = new FailingPublisher();
+        store.publishBy(publisher);
+        long[] added = add(30);
+        setLive(added);
+        // the log that the first try leaves is used by the next one
+        for (int i = 0; i < 3; i++)
+        {
+            publisher.failures = 1;
+            steps.runAll();
+            assertThat(store.hasFrozen()).isFalse();
+            steps.retries.remove().run();
+        }
+        assertThat(logs()).isEqualTo(2);
+
+        // the manifest has the segment, and the view the graph
+        store.hook = point -> {
+            if (point == VectorStore.Point.LIVE_AGAIN_WRITTEN)
+                publisher.failures = 2;
+        };
+        steps.runAll();
+        assertThat(VectorTester.segments(store)).isZero();
+        assertThat(live()).hasSize(30);
+        steps.retries.remove().run();
+        steps.runAll();
+        assertThat(VectorTester.segments(store)).isZero();
+        steps.retries.remove().run();
+        steps.runAll();
+        assertThat(steps.retries).isEmpty();
+        assertThat(VectorTester.segments(store)).isEqualTo(1);
+        assertThat(live()).hasSize(30);
+        assertThat(logs()).isEqualTo(1);
+    }
+
+    private long logs() throws IOException
+    {
+        try (Stream<Path> files = Files.list(folder.getRoot().toPath().resolve(StoreTester.NONCE).resolve("1")))
+        {
+            return files.filter(path -> path.getFileName().toString().contains("log")).count();
+        }
+    }
+
+    /** The commits sync the log of a graph that is being frozen: the writers do not wait for that when it begins. */
+    @Test
+    public void testAFreezeDoesNotSyncTheLogWhenItBegins() throws IOException
+    {
+        open(HEAP, 1000, 1000, VectorStore.HeldVectors.ALL);
+        add(5);
+        store.startFreeze();
+        VectorView view = store.acquire();
+        VectorLog frozen = view.recents().get(0).graph().log();
+        view.release();
+        assertThat(frozen.syncedLength()).isLessThan(frozen.length());
+        store.sync();
+        assertThat(frozen.syncedLength()).isEqualTo(frozen.length());
+    }
+
+    @Test
+    public void testAClosedStoreStopsItsThreads() throws IOException
+    {
+        open(HEAP, 1000, 1000, VectorStore.HeldVectors.ALL);
+        add(5);
+        store.startFreeze();
+        store.close();
+        assertThatThrownBy(() -> store.finishFreeze()).isInstanceOf(OperationStoppedException.class);
+        assertThatThrownBy(() -> store.nextInsertion(false)).isInstanceOf(OperationStoppedException.class);
+        assertThatThrownBy(() -> store.acquire()).isInstanceOf(IllegalStateException.class);
+    }
+
+    @Test
+    public void testAVectorThatIsAddedTwice() throws IOException
+    {
+        open(HEAP, 4, 1000, VectorStore.HeldVectors.ALL);
+        long id = ids.next();
+        for (int i = 0; i < 4; i++)
+            store.add(id, id, key(id), vector());
+        assertThat(store.queued()).isEqualTo(1);
+        assertThat(store.isFull()).isFalse();
+        steps.runAll();
+        assertThat(store.queued()).isZero();
+    }
+
+    /** The store that is open again is full, and no writer adds a vector that would start a thread. */
+    @Test
+    public void testEveryThreadInsertsAfterARestart() throws IOException
+    {
+        open(HEAP, 20, 1000, VectorStore.HeldVectors.ALL);
+        add(100);
+        store.sync();
+        VectorTester.crash(store);
+        steps.close();
+        Queue<Runnable> workers = new ArrayDeque<>();
+        steps = new VectorTester.Steps(HEAP, 4, workers::add);
+        reopen(20, 1000, VectorStore.HeldVectors.ALL);
+        assertThat(store.isFull()).isTrue();
+        assertThat(workers).hasSize(1);
+        workers.remove().run();
+        assertThat(workers).hasSize(3);
+        assertThat(store.queued()).isZero();
+        workers.forEach(Runnable::run);
+    }
+
+    @Test
+    public void testAStoreWithoutProgressFails() throws IOException
+    {
+        steps = new VectorTester.Steps(HEAP);
+        ids = new VectorIds(++boot);
+        store = VectorStore.open(folder.getRoot().toPath(), StoreTester.options(DIMENSION), ids,
+                                 new VectorStore.Limits(4, HEAP, 1000, TimeUnit.SECONDS.toNanos(10)),
+                                 VectorStore.HeldVectors.ALL, steps.builds, boot);
+        int[] calls = new int[1];
+        store.addWriter(new VectorStore.Writer()
+        {
+            @Override
+            public void forEachWaiting(LongConsumer ids)
+            {
+            }
+
+            @Override
+            public void mayGoOn()
+            {
+                calls[0]++;
+            }
+        });
+        long now = System.nanoTime();
+        add(4);
+        // a pause of the process, and a store that inserts one vector from time to time
+        store.failIfStalled(now);
+        now += TimeUnit.HOURS.toNanos(1);
+        store.failIfStalled(now);
+        for (int i = 0; i < 30; i++)
+        {
+            now += TimeUnit.SECONDS.toNanos(1);
+            store.failIfStalled(now);
+            if (i == 5 || i == 13 || i == 21)
+                steps.runOne();
+        }
+        assertThat(store.hasFailed()).isFalse();
+        assertThat(store.isFull()).isFalse();
+        calls[0] = 0;
+        add(3);
+        assertThat(store.isFull()).isTrue();
+        for (int i = 0; i < 12; i++)
+        {
+            now += TimeUnit.SECONDS.toNanos(1);
+            store.failIfStalled(now);
+        }
+        assertThat(store.hasFailed()).isTrue();
+        assertThat(store.isFull()).isFalse();
+        assertThat(calls[0]).isEqualTo(1);
+        // the shards go on
+        add(10);
+        store.sync();
+        assertThat(store.queued()).isEqualTo(4);
+        assertThat(store.isFull()).isFalse();
+        assertThat(steps.runOne()).isFalse();
+    }
+
+    @Test
+    public void testALogThatCannotBeWrittenFailsTheStore() throws IOException
+    {
+        FileFaults faults = new FileFaults();
+        Path root = FaultyFileSystem.create(FileSystems.getDefault(), faults)
+                                    .getPath(folder.getRoot().toPath().toRealPath().toString());
+        for (boolean isSync : new boolean[]{ false, true })
+        {
+            if (store != null)
+                after();
+            steps = new VectorTester.Steps(HEAP);
+            ids = new VectorIds(++boot);
+            store = VectorStore.open(root, StoreTester.options(DIMENSION), ids, new VectorStore.Limits(1000, HEAP, 1000),
+                                     VectorStore.HeldVectors.ALL, steps.builds, boot);
+            add(3);
+            try (Fault ignored = isSync ? faults.failSyncs(file -> file.contains("log"))
+                                        : faults.fillDisk(file -> file.contains("log"), 10))
+            {
+                if (isSync)
+                    store.sync();
+                else
+                    add(1);
+            }
+            assertThat(store.hasFailed()).isTrue();
+            add(1);
+            store.sync();
+        }
+    }
+
+    @Test
+    public void testAPublicationOfABulkSegmentThatFails() throws IOException
+    {
+        open(HEAP, 1000, 1000, VectorStore.HeldVectors.ALL);
+        FailingPublisher publisher = new FailingPublisher();
+        store.publishBy(publisher);
+        StoreTester.Source source = StoreTester.source(50, DIMENSION, ids.next());
+        while (ids.highest() < source.ids[49])
+            ids.next();
+        VectorLog log = store.addBulkLog();
+        StoreTester.append(log, source);
+        refresh(new LiveChange().clear(source.ids[1]));
+        publisher.failures = 1;
+        store.publishBulk(log, log.length(), StoreTester.write(store.files(), source));
+        assertThat(live()).isEmpty();
+        // what a view has shown since counts too
+        refresh(new LiveChange().clear(source.ids[2]));
+        steps.runAll();
+        assertThat(live()).hasSize(48).doesNotContain(source.ids[1], source.ids[2]);
     }
 
     @Test
@@ -461,12 +842,12 @@ public class VectorStoreTest
         assertThat(log.syncedLength()).isEqualTo(log.length());
 
         assertThat(store.isNamedVectorHere(source.ids[1])).isTrue();
-        change(new LiveChange().clear(source.ids[1]).clear(source.ids[2]));
+        refresh(new LiveChange().clear(source.ids[1]).clear(source.ids[2]));
         assertThat(store.isNamedVectorHere(source.ids[1])).isFalse();
-        change(new LiveChange().set(source.ids[2]));
+        refresh(new LiveChange().set(source.ids[2]));
         long token = source.tokens[7];
-        change(new LiveChange().delete(TokenIntervals.of(token, token), source.ids[7])
-                               .delete(TokenIntervals.of(source.tokens[9], source.tokens[9]), source.ids[9] - 1));
+        refresh(new LiveChange().delete(TokenIntervals.of(token, token), source.ids[7])
+                                .delete(TokenIntervals.of(source.tokens[9], source.tokens[9]), source.ids[9] - 1));
         assertThat(live()).isEmpty();
 
         store.publishBulk(log, log.length(), StoreTester.write(store.files(), source));

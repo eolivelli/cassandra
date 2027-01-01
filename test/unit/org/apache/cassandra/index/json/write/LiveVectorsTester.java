@@ -32,10 +32,19 @@ import javax.annotation.Nullable;
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
+import org.apache.cassandra.db.Clustering;
+import org.apache.cassandra.db.partitions.PartitionUpdate;
+import org.apache.cassandra.db.rows.BTreeRow;
+import org.apache.cassandra.db.rows.BufferCell;
+import org.apache.cassandra.db.rows.Cell;
 import org.apache.cassandra.index.json.document.DocumentBuilder;
+import org.apache.cassandra.index.json.document.Fields;
 import org.apache.cassandra.index.json.document.VectorPath;
+import org.apache.cassandra.index.json.engine.DocumentDescription;
 import org.apache.cassandra.index.json.engine.DocumentKey;
+import org.apache.cassandra.index.json.engine.DocumentUpdate;
 import org.apache.cassandra.index.json.engine.FieldDescription;
+import org.apache.cassandra.index.json.engine.FieldValue;
 import org.apache.cassandra.index.json.engine.IoListener;
 import org.apache.cassandra.index.json.engine.PinnedCommit;
 import org.apache.cassandra.index.json.engine.ShardEngine;
@@ -47,11 +56,14 @@ import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.shard.DirectoryView;
 import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.ShardSlices;
 import org.apache.cassandra.index.json.vector.LiveChange;
 import org.apache.cassandra.index.json.vector.VectorIds;
 import org.apache.cassandra.index.json.vector.VectorStore;
 import org.apache.cassandra.index.json.vector.VectorTester;
 import org.apache.cassandra.index.json.vector.VectorView;
+import org.apache.cassandra.utils.ByteBufferUtil;
+import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.concurrent.Ref;
 
 import static org.assertj.core.api.Assertions.assertThat;
@@ -63,8 +75,11 @@ import static org.assertj.core.api.Assertions.assertThat;
 final class LiveVectorsTester implements AutoCloseable
 {
     static final String NONCE = "0123456789abcdeffedcba9876543210";
+    private static final List<String> NONCES = List.of(NONCE, "fedcba98765432100123456789abcdef");
+    private static final List<String> PATHS = List.of("v", "w");
     static final int DIMENSION = 8;
-    private static final FieldDescription ID = FieldDescription.vectorId(NONCE);
+    /** What the queue needs of a document, beside the key. */
+    private static final List<FieldDescription> MARKS = List.of(Fields.REINDEX, Fields.LATE, Fields.RECHECK);
 
     final Path root;
     final VectorStore.Limits limits;
@@ -75,11 +90,29 @@ final class LiveVectorsTester implements AutoCloseable
     /** What the documents written before the index name, by key. */
     final Map<Integer, ShardVectors.NamedVector> earlier = new HashMap<>();
     int boot;
+    /** The vector indexes, up to two. Most tests have one. */
+    int indexes = 1;
+    /** Runs when the stores are open, and no vector is live yet. */
+    Step beforePass = () -> {};
     int threads = 1;
     QueueFixture fixture;
     VectorIds ids;
+    /** By index. */
+    List<VectorStore> stores;
+    /** Of the first index. */
     VectorStore store;
+    /** Those that a split or a merge replaced: old views can have their readers. */
+    final List<QueueFixture.Shard> retired = new ArrayList<>();
     DirectoryViews views;
+
+    interface Step
+    {
+        void run() throws IOException;
+    }
+
+    /** The queues of the shards since the last split or merge. */
+    @Nullable
+    private TableQueues resharded;
     /** Counts the commits. */
     private long journal;
 
@@ -101,17 +134,30 @@ final class LiveVectorsTester implements AutoCloseable
         QueueFixture before = fixture;
         boot++;
         ids = new VectorIds(boot);
-        store = VectorStore.open(root.resolve("vectors"), VectorTester.options(NONCE, DIMENSION), ids, limits, held,
-                                 steps.builds, boot);
-        views = new DirectoryViews(DirectoryView.ids(boot), Map.of(NONCE, store));
+        stores = new ArrayList<>();
+        Map<String, VectorStore> byNonce = new HashMap<>();
+        for (int index = 0; index < indexes; index++)
+        {
+            stores.add(VectorStore.open(root.resolve("vectors"), VectorTester.options(NONCES.get(index), DIMENSION), ids,
+                                        limits, held, steps.builds, boot));
+            byNonce.put(NONCES.get(index), stores.get(index));
+        }
+        store = stores.get(0);
+        views = new DirectoryViews(DirectoryView.ids(boot), byNonce);
         fixture = new QueueFixture(root, threads, 1L << 30, Long.MAX_VALUE, 2, engines);
-        fixture.vectorIndexes = List.of(NONCE);
-        fixture.vectorPaths = PathTree.of(List.of("v"));
+        fixture.vectorIndexes = NONCES.subList(0, indexes);
+        fixture.vectorPaths = PathTree.of(PATHS.subList(0, indexes));
         fixture.sharedViews = views;
-        fixture.shardVectors = () -> List.of(newVectors());
+        fixture.shardVectors = () -> {
+            List<ShardVectors> vectors = new ArrayList<>();
+            for (int index = 0; index < indexes; index++)
+                vectors.add(newVectors(index));
+            return vectors;
+        };
         if (before != null)
         {
             fixture.timestamps.set(before.timestamps.get());
+            fixture.nextDirectory = before.nextDirectory;
             for (QueueFixture.Shard shard : before.shards)
                 fixture.openShard(shard);
         }
@@ -128,11 +174,19 @@ final class LiveVectorsTester implements AutoCloseable
             serving.add(shard.shard);
         }
         views.replace(List.of(), serving);
-        store.liveness(() -> {
+        beforePass.run();
+        for (int index = 0; index < indexes; index++)
+            pass(index);
+    }
+
+    /** Makes the vectors live that the documents of the last view name, and no other. */
+    void pass(int index) throws IOException
+    {
+        stores.get(index).liveness(() -> {
             LiveChange change = new LiveChange().delete(TokenIntervals.ALL, ids.highest());
             try (LastView view = view())
             {
-                for (long id : named(view.get()).keySet())
+                for (long id : named(view.get(), index).keySet())
                     change.set(id);
             }
             return change;
@@ -166,9 +220,10 @@ final class LiveVectorsTester implements AutoCloseable
         return new LastView(views.acquire());
     }
 
-    ShardVectors newVectors()
+    private ShardVectors newVectors(int index)
     {
-        return new ShardVectors(new VectorPath(NONCE, "v", DIMENSION, VectorTester.SIMILARITY), store, document -> {
+        VectorPath path = new VectorPath(NONCES.get(index), PATHS.get(index), DIMENSION, VectorTester.SIMILARITY);
+        return new ShardVectors(path, stores.get(index), document -> {
             for (Map.Entry<Integer, ShardVectors.NamedVector> entry : earlier.entrySet())
             {
                 if (key(entry.getKey()).key().equals(document.key()))
@@ -198,6 +253,18 @@ final class LiveVectorsTester implements AutoCloseable
         return vector == null ? "{\"a\":1}" : "{\"v\":" + Arrays.toString(vector) + '}';
     }
 
+    /** @return a document with the vector of each index, {@code null} for none */
+    static String jsonOf(List<float[]> vectors)
+    {
+        StringBuilder json = new StringBuilder("{\"a\":1");
+        for (int index = 0; index < vectors.size(); index++)
+        {
+            if (vectors.get(index) != null)
+                json.append(",\"").append(PATHS.get(index)).append("\":").append(Arrays.toString(vectors.get(index)));
+        }
+        return json.append('}').toString();
+    }
+
     static float[] vector(Random random)
     {
         float[] vector = new float[DIMENSION];
@@ -209,6 +276,36 @@ final class LiveVectorsTester implements AutoCloseable
     static VectorFloat<?> vector(float[] values)
     {
         return VectorizationProvider.getInstance().getVectorTypeSupport().createFloatVector(values.clone());
+    }
+
+    /** @return a write of the key, later than every one before */
+    QueueEntry entry(int key, String json)
+    {
+        return entry(update(key, json, 0));
+    }
+
+    static QueueEntry entry(PartitionUpdate update)
+    {
+        return QueueEntry.of(update, QueueFixture.COLUMN);
+    }
+
+    /** @param ttl of the value in seconds, 0 for none */
+    PartitionUpdate update(int key, String json, int ttl)
+    {
+        long timestamp = fixture.timestamps.incrementAndGet();
+        if (ttl == 0)
+            return QueueFixture.update(key, json, timestamp);
+        Cell<?> cell = BufferCell.expiring(QueueFixture.COLUMN, timestamp, ttl, FBUtilities.nowInSeconds(),
+                                           ByteBufferUtil.bytes(json));
+        return PartitionUpdate.singleRowUpdate(QueueFixture.TABLE, QueueFixture.decorated(key),
+                                               BTreeRow.singleCellRow(Clustering.EMPTY, cell));
+    }
+
+    /** @return what a compaction leaves of the row when its time to live is over */
+    static QueueEntry expired(int key, QueueEntry row)
+    {
+        return QueueEntry.of(QueueFixture.decorated(key),
+                             BufferCell.tombstone(QueueFixture.COLUMN, row.timestamp(), FBUtilities.nowInSeconds()));
     }
 
     /** Applies what is queued in a shard. */
@@ -252,33 +349,41 @@ final class LiveVectorsTester implements AutoCloseable
         shard.queue.commit(boot, ++journal);
     }
 
-    private ShardVectors.NamedVector named(int key, StoredDocument document) throws IOException
+    private ShardVectors.NamedVector named(int key, StoredDocument document, int index) throws IOException
     {
-        if (document.hasValue(ID))
-            return document.longValue(ID) < 0 ? null : new ShardVectors.NamedVector(document.longValue(ID), 0);
+        FieldDescription id = FieldDescription.vectorId(NONCES.get(index));
+        if (document.hasValue(id))
+            return document.longValue(id) < 0 ? null : new ShardVectors.NamedVector(document.longValue(id), 0);
         return earlier.get(key);
     }
 
     /** @return the key of each id that the documents of a view name */
     Map<Long, Integer> named(DirectoryView view) throws IOException
     {
+        return named(view, 0);
+    }
+
+    private Map<Long, Integer> named(DirectoryView view, int index) throws IOException
+    {
+        List<QueueFixture.Shard> shards = new ArrayList<>(retired);
+        shards.addAll(fixture.shards);
         Map<Long, Integer> named = new HashMap<>();
-        for (QueueFixture.Shard shard : fixture.shards)
+        for (QueueFixture.Shard shard : shards)
         {
             ShardReader reader = view.reader(shard.shard);
             if (reader != null)
-                named.putAll(named(reader));
+                named.putAll(named(reader, index));
         }
         return named;
     }
 
-    Map<Long, Integer> named(ShardReader reader) throws IOException
+    private Map<Long, Integer> named(ShardReader reader, int index) throws IOException
     {
         Map<Long, Integer> named = new HashMap<>();
         for (int key = 0; key < keys; key++)
         {
             StoredDocument document = reader.lookup(key(key));
-            ShardVectors.NamedVector vector = document == null ? null : named(key, document);
+            ShardVectors.NamedVector vector = document == null ? null : named(key, document, index);
             if (vector != null)
                 named.put(vector.id, key);
         }
@@ -291,7 +396,10 @@ final class LiveVectorsTester implements AutoCloseable
         try (PinnedCommit commit = shard.shard.engine().pinLastCommit();
              ShardReader reader = commit.openReader())
         {
-            return new HashSet<>(named(reader).keySet());
+            Set<Long> ids = new HashSet<>();
+            for (int index = 0; index < indexes; index++)
+                ids.addAll(named(reader, index).keySet());
+            return ids;
         }
     }
 
@@ -300,11 +408,11 @@ final class LiveVectorsTester implements AutoCloseable
      *
      * @return the live vectors by key
      */
-    Map<Integer, VectorTester.Found> assertRule(DirectoryView view) throws IOException
+    Map<Integer, VectorTester.Found> assertRule(DirectoryView view, int index) throws IOException
     {
-        VectorView vectors = view.vectors(NONCE);
+        VectorView vectors = view.vectors(NONCES.get(index));
         Map<Long, VectorTester.Found> live = VectorTester.live(vectors);
-        Map<Long, Integer> named = named(view);
+        Map<Long, Integer> named = named(view, index);
         assertThat(live.keySet()).isEqualTo(named.keySet());
         assertThat(vectors.liveVectors()).isEqualTo(live.size());
         Map<Integer, VectorTester.Found> byKey = new HashMap<>();
@@ -322,22 +430,22 @@ final class LiveVectorsTester implements AutoCloseable
     {
         try (LastView view = view())
         {
-            assertLive(view.get(), expected);
-            assertFound(view.get());
+            assertLive(view.get(), 0, expected);
+            assertFound(view.get(), 0);
         }
     }
 
-    void assertLive(DirectoryView view, Map<Integer, float[]> expected) throws IOException
+    void assertLive(DirectoryView view, int index, Map<Integer, float[]> expected) throws IOException
     {
-        Map<Integer, VectorTester.Found> live = assertRule(view);
+        Map<Integer, VectorTester.Found> live = assertRule(view, index);
         assertThat(live.keySet()).isEqualTo(expected.keySet());
         for (Map.Entry<Integer, float[]> entry : expected.entrySet())
             assertThat(live.get(entry.getKey()).vector).isEqualTo(vector(entry.getValue()));
     }
 
-    void assertFound(DirectoryView view) throws IOException
+    void assertFound(DirectoryView view, int index) throws IOException
     {
-        VectorView vectors = view.vectors(NONCE);
+        VectorView vectors = view.vectors(NONCES.get(index));
         Map<Long, VectorTester.Found> live = VectorTester.live(vectors);
         for (VectorTester.Found each : live.values())
         {
@@ -352,15 +460,118 @@ final class LiveVectorsTester implements AutoCloseable
     /** As a crash of the machine: the shards are what they last committed, and the logs what was synced. */
     void crash() throws Exception
     {
+        closeShards();
+        for (VectorStore each : stores)
+            VectorTester.crash(each);
+    }
+
+    private void closeShards() throws Exception
+    {
+        if (resharded != null)
+            resharded.close();
+        resharded = null;
         fixture.close();
-        VectorTester.crash(store);
+        for (QueueFixture.Shard shard : retired)
+            shard.shard.close();
+        retired.clear();
+    }
+
+    /**
+     * Gives the documents to one shard when there are two, and to two when there is one, in a view that replaces the shards.
+     * Every write is applied. What is written and not refreshed is shown then, and everything is committed.
+     */
+    void reshard() throws IOException
+    {
+        List<QueueFixture.Shard> old = List.copyOf(fixture.shards);
+        for (QueueFixture.Shard shard : old)
+            shard.queue.refresh();
+        fixture.shards.clear();
+        List<QueueFixture.Shard> added = new ArrayList<>();
+        if (old.size() == 2)
+        {
+            added.add(fixture.addWholeShard("data"));
+        }
+        else
+        {
+            for (int i = 0; i < 2; i++)
+                added.add(fixture.addShard("data", ShardRole.SERVING, 10));
+        }
+        for (QueueFixture.Shard shard : added)
+        {
+            for (QueueFixture.Shard from : old)
+                copy(from, shard);
+            // what cuts a half is no deletion of its documents
+            TokenIntervals others = TokenIntervals.difference(TokenIntervals.ALL, ShardSlices.tokens(shard.queue.slice()));
+            if (!others.intervals().isEmpty())
+                shard.shard.engineBehindTheQueue().deleteTokens(others);
+            shard.queue.refresh();
+            // the queue knows of no change
+            shard.shard.commit(boot, ++journal);
+        }
+        TableQueues replaced = resharded;
+        resharded = fixture.openTable("resharded" + added.get(0).directory.getFileName(),
+                                      added.toArray(new QueueFixture.Shard[0]));
+        views.replace(shards(old), shards(added));
+        for (QueueFixture.Shard shard : old)
+        {
+            for (ShardVectors vectors : shard.vectors)
+                vectors.close();
+        }
+        (replaced == null ? fixture.table : replaced).close();
+        retired.addAll(old);
+    }
+
+    private static List<IndexShard> shards(List<QueueFixture.Shard> shards)
+    {
+        List<IndexShard> result = new ArrayList<>();
+        for (QueueFixture.Shard shard : shards)
+            result.add(shard.shard);
+        return result;
+    }
+
+    /** Adds the documents of a shard, as far as the queue and the vectors need them, to the engine of another. */
+    private void copy(QueueFixture.Shard from, QueueFixture.Shard to) throws IOException
+    {
+        List<DocumentUpdate> copies = new ArrayList<>();
+        try (ShardReader reader = from.shard.engine().acquireReader())
+        {
+            for (int key = 0; key < keys; key++)
+            {
+                StoredDocument document = reader.lookup(key(key));
+                if (document == null)
+                    continue;
+                List<FieldValue> values = new ArrayList<>();
+                if (document.hasValue(Fields.VERSION))
+                    values.add(FieldValue.ofBytes(Fields.VERSION, document.bytesValue(Fields.VERSION)));
+                if (document.hasValue(Fields.EPOCH))
+                    values.add(FieldValue.ofLong(Fields.EPOCH, document.longValue(Fields.EPOCH)));
+                for (FieldDescription mark : MARKS)
+                {
+                    if (document.hasValue(mark))
+                        values.add(FieldValue.mark(mark));
+                }
+                for (int index = 0; index < indexes; index++)
+                {
+                    for (FieldDescription field : List.of(FieldDescription.vectorId(NONCES.get(index)),
+                                                          FieldDescription.vectorHash(NONCES.get(index))))
+                    {
+                        if (document.hasValue(field))
+                            values.add(FieldValue.ofLong(field, document.longValue(field)));
+                    }
+                }
+                copies.add(DocumentUpdate.add(DocumentDescription.document(key(key), values)));
+            }
+        }
+        if (!copies.isEmpty())
+            to.shard.engineBehindTheQueue().apply(copies);
     }
 
     @Override
     public void close() throws Exception
     {
         if (fixture != null)
-            fixture.close();
-        store.close();
+            closeShards();
+        for (VectorStore each : stores)
+            each.close();
     }
 }

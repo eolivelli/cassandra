@@ -18,14 +18,17 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.channels.FileChannel;
+import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.TreeMap;
 import java.util.concurrent.ConcurrentLinkedDeque;
 import java.util.concurrent.Executor;
@@ -52,6 +55,17 @@ public final class VectorTester
 
     private VectorTester()
     {
+    }
+
+    /** Runs at a place in the middle of a change, which it gets by its name in {@link VectorStore.Point}. */
+    public interface Hook
+    {
+        void at(String point) throws IOException;
+    }
+
+    public static void hook(VectorStore store, Hook hook)
+    {
+        store.hook = point -> hook.at(point.name());
     }
 
     public static VectorStoreFiles.Options options(String nonce, int dimension)
@@ -219,10 +233,47 @@ public final class VectorTester
         store.close();
         for (Map.Entry<Path, Long> log : synced.entrySet())
         {
+            // the manifest can have removed one that the last view had
+            if (!Files.exists(log.getKey()))
+                continue;
             try (FileChannel file = FileChannel.open(log.getKey(), StandardOpenOption.WRITE))
             {
                 file.truncate(log.getValue());
             }
+        }
+    }
+
+    /** Gives the writes another log and graph, and leaves the one that had them to be frozen. */
+    public static void startFreeze(VectorStore store) throws IOException
+    {
+        store.startFreeze();
+    }
+
+    /** @return the ids of every vector of the last view. Fails when one is in two places */
+    public static Set<Long> stored(VectorStore store)
+    {
+        VectorView view = store.acquire();
+        try
+        {
+            List<Long> ids = new ArrayList<>();
+            for (VectorView.SegmentView segment : view.segments())
+            {
+                for (int ordinal = 0; ordinal < segment.segment().size(); ordinal++)
+                    ids.add(segment.segment().ids().get(ordinal));
+            }
+            for (VectorView.RecentView recent : view.recents())
+            {
+                for (int position = 0; position < recent.size(); position++)
+                    ids.add(recent.graph().id(position));
+            }
+            Set<Long> distinct = new HashSet<>(ids);
+            if (distinct.size() != ids.size())
+                throw new AssertionError("A vector is stored twice: " + ids);
+            return distinct;
+        }
+        finally
+        {
+            view.release();
         }
     }
 

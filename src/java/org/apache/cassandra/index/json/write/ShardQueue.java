@@ -240,6 +240,8 @@ public final class ShardQueue
     private long waitsForVectorsSince;
     /** The time that the shard waited for a vector store and that no batch counts yet. Guarded by this. */
     private long waitedForVectorsNanos;
+    /** Every such time that has ended. Guarded by this. */
+    private long allWaitedForVectorsNanos;
     /** Guarded by this. */
     private long nextSequence = 1;
     /** Guarded by this. */
@@ -1211,10 +1213,18 @@ public final class ShardQueue
         }
         else if (!isFull && waitsForVectorsSince != 0)
         {
-            waitedForVectorsNanos += nanoTime() - waitsForVectorsSince;
+            long waited = nanoTime() - waitsForVectorsSince;
+            waitedForVectorsNanos += waited;
+            allWaitedForVectorsNanos += waited;
             waitsForVectorsSince = 0;
         }
         return isFull;
+    }
+
+    /** @return the time that the shard has waited with entries for a vector store since it is open */
+    public synchronized long waitedForVectorsNanos()
+    {
+        return allWaitedForVectorsNanos + (waitsForVectorsSince == 0 ? 0 : nanoTime() - waitsForVectorsSince);
     }
 
     /** @return the time that the shard waited for a vector store since the last call: a part of its service time */
@@ -2525,9 +2535,13 @@ public final class ShardQueue
             for (ShardVectors index : vectors)
                 updates.put(index.store(), index.changesOf(reader));
         }
-        views.refreshed(shard, updates);
+        boolean isShown = views.refreshed(shard, updates);
         for (ShardVectors index : vectors)
+        {
+            if (!isShown)
+                index.refreshNotShown();
             index.afterRefresh();
+        }
     }
 
     /**
@@ -2764,10 +2778,13 @@ public final class ShardQueue
     /**
      * Measures the shard: its size, which decides its division, and its segments, merge backlog and reader state.
      * Called by a thread that applied entries, and by the pool at each tick; never waits. When the engine cannot tell,
-     * the last measure stays and the failure is counted: the shard has not failed for that.
+     * the last measure stays and the failure is counted: the shard has not failed for that. A vector store without
+     * progress fails here.
      */
     void measure()
     {
+        for (ShardVectors index : vectors)
+            index.store().failIfStalled(nanoTime());
         measuredWaitNanos = liveWaitNanos();
         long before = truncates;
         try

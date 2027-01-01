@@ -92,10 +92,10 @@ public class LiveVectorsConcurrencyTest
                 tasks.add(threads.submit(whileWriting(writing, () -> {
                     try (LiveVectorsTester.LastView view = tester.view())
                     {
-                        tester.assertRule(view.get());
-                        tester.assertFound(view.get());
+                        tester.assertRule(view.get(), 0);
+                        tester.assertFound(view.get(), 0);
                         // still, after what the others did meanwhile
-                        tester.assertRule(view.get());
+                        tester.assertRule(view.get(), 0);
                     }
                 })));
                 for (Future<?> task : tasks)

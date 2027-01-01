@@ -300,7 +300,7 @@ public final class VectorBuilds
         for (int i = 0; i < stores.size(); i++)
         {
             VectorStore store = stores.get((nextStore + i) % stores.size());
-            if (waitingToInsert.contains(store))
+            if (waitingToInsert.contains(store) || store.hasFailed())
                 continue;
             VectorStore.Insertion insertion = store.nextInsertion(onlyFrozen);
             if (insertion == null)
@@ -327,10 +327,12 @@ public final class VectorBuilds
         long activeBytes = 0;
         for (VectorStore store : stores)
         {
+            if (store.hasFailed())
+                continue;
             activeBytes += store.activeBytes();
             if (isFreezing(store) || waitingToFreeze.contains(store))
                 continue;
-            if (store.isFrozenComplete())
+            if (store.canEndFreeze())
                 return new Work(store, null, false);
             if (store.hasFrozen())
                 continue;

@@ -21,11 +21,17 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.LongAdder;
 import java.util.function.LongConsumer;
 
 import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -40,6 +46,7 @@ import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.vector.LiveChange.DeletedRange;
 import org.apache.cassandra.index.json.vector.VectorView.Parts;
+import org.apache.cassandra.utils.JVMStabilityInspector;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
@@ -63,16 +70,24 @@ public final class VectorStore implements Closeable
 
     /** How many ids a store sets aside at most: 16 MB. */
     private static final int MAX_IDS_SET_ASIDE = 1 << 20;
+    private static final long MAX_LOOK_NANOS = TimeUnit.SECONDS.toNanos(2);
 
     /** What bounds the recent graphs of a store. */
     public static final class Limits
     {
         public static final int DEFAULT_INSERT_QUEUE = 5000;
         public static final int DEFAULT_FREEZE_VECTORS = 500_000;
+        public static final long DEFAULT_STALL_NANOS = TimeUnit.SECONDS.toNanos(120);
 
         final int insertQueue;
         final long freezeBytes;
         final int freezeVectors;
+        final long stallNanos;
+
+        public Limits(int insertQueue, long freezeBytes, int freezeVectors)
+        {
+            this(insertQueue, freezeBytes, freezeVectors, DEFAULT_STALL_NANOS);
+        }
 
         /**
          * @param insertQueue how many vectors wait for their insertion when the store counts as full: every search scores
@@ -80,18 +95,31 @@ public final class VectorStore implements Closeable
          * @param freezeBytes the heap of a graph from which it is frozen; {@link VectorBuilds} also freezes the largest one
          * when all those of the node take half of their space
          * @param freezeVectors the vectors of a log from which its graph is frozen
+         * @param stallNanos the time without progress, while vectors are queued, after which the store has failed
          */
-        public Limits(int insertQueue, long freezeBytes, int freezeVectors)
+        public Limits(int insertQueue, long freezeBytes, int freezeVectors, long stallNanos)
         {
             this.insertQueue = insertQueue;
             this.freezeBytes = freezeBytes;
             this.freezeVectors = freezeVectors;
+            this.stallNanos = stallNanos;
         }
     }
 
     /** Makes the next view of a store from the last one. */
     public interface Update
     {
+        /** Finds what {@link #apply} needs, which can take long. Not under the lock of the publisher. */
+        default void prepare() throws IOException
+        {
+        }
+
+        /** @return whether what {@link #prepare} found is of the last view; if not, {@link #apply} finds it again */
+        default boolean isPrepared()
+        {
+            return true;
+        }
+
         /** @return a new view, whose reference the caller takes over */
         VectorView apply(VectorView last) throws IOException;
     }
@@ -112,7 +140,14 @@ public final class VectorStore implements Closeable
         void mayGoOn();
     }
 
-    /** Says which vectors without a live bit a freeze has to keep. Asked when the freeze starts. */
+    /**
+     * Says which vectors without a live bit a freeze has to keep. Asked when the freeze starts.
+     * <p>
+     * It speaks for the last commits only. The store itself keeps the vectors that no view shows yet: those that wait in
+     * a {@link Writer}, and every vector while the bits do not say what the documents name. That is so from the opening
+     * of a store with vectors, and from a refresh of a shard outside the view ({@link #refreshNotShown}), until a
+     * liveness pass over the whole store ends.
+     */
     public interface HeldVectors
     {
         /** Everything is kept: the last commit of a shard can still name any id. */
@@ -120,6 +155,62 @@ public final class VectorStore implements Closeable
 
         /** @return whether a restart can find a document that names the id */
         boolean isHeld(long id, long token);
+    }
+
+    /** The places where a test can run something in the middle of a change, on the thread that makes it. */
+    enum Point
+    {
+        /** A vector is in the store, and its document is not applied. */
+        ADDED,
+        /** The vectors of a change are found, and it is not published. */
+        PREPARED,
+        /** A freeze has read the ids that wait, and not the bits. */
+        WAITING_READ,
+        /** A freeze has written its segment, and no manifest has it. */
+        SEGMENT_WRITTEN,
+        /** A freeze has written the vectors that are live again to another log. Holds {@link #changing}. */
+        LIVE_AGAIN_WRITTEN,
+        /** The files have changed, and no view shows it. Holds {@link #changing}. */
+        FILES_CHANGED,
+        /** A liveness pass has read the documents, and its result is not published. Holds {@link #changing}. */
+        PASS_READ
+    }
+
+    interface Hook
+    {
+        void at(Point point) throws IOException;
+    }
+
+    /** The change of the view that follows a change of the files. */
+    private static final class FilesChange
+    {
+        final Update update;
+        /** The graph that it brings, with the reference of its maker; {@code null} when there is none. */
+        @Nullable
+        final RecentGraph added;
+
+        FilesChange(Update update, @Nullable RecentGraph added)
+        {
+            this.update = update;
+            this.added = added;
+        }
+    }
+
+    /** What the refreshes change while a liveness pass runs: it does not change that. Used by the publisher. */
+    private static final class ChangedMeanwhile
+    {
+        /** By part. */
+        final BitSet[] positions;
+        /** Those in no part. */
+        final LongHashSet ids = new LongHashSet();
+        final List<DeletedRange> deleted = new ArrayList<>();
+
+        ChangedMeanwhile(int parts)
+        {
+            positions = new BitSet[parts];
+            for (int part = 0; part < parts; part++)
+                positions[part] = new BitSet();
+        }
     }
 
     private final VectorStoreFiles files;
@@ -135,23 +226,55 @@ public final class VectorStore implements Closeable
     private final Object appending = new Object();
     /** Gets the new vectors. Written under {@link #appending}. */
     private volatile RecentGraph active;
+    /** A log without a graph, which a freeze that failed has left. Guarded by {@link #changing}. */
+    @Nullable
+    private VectorLog unusedLog;
+    /** The files have changed, and no view shows it, as its publication failed. Written under {@link #changing}. */
+    @Nullable
+    private volatile FilesChange unpublished;
+    /**
+     * Gets the vectors that a freeze left out and that are live again, when they are too many for the graph that takes
+     * writes. No view has it yet. Written under {@link #changing}.
+     */
+    @Nullable
+    private volatile RecentGraph liveAgain;
     private volatile Publisher publisher = new Publisher()
     {
         @Override
         public synchronized void publish(VectorStore store, Update update) throws IOException
         {
+            update.prepare();
             replace(next(update));
         }
     };
     /** Written by the publisher, one thread at a time. */
     private volatile VectorView current;
     private volatile boolean isClosed;
+    /** While a liveness pass runs. Written by the publisher. */
+    @Nullable
+    private volatile ChangedMeanwhile changedMeanwhile;
+    /**
+     * Why the bits do not say what the documents name: a {@link Writer} with a refresh that no view showed, or this store
+     * from its opening, each with a number that is new each time. Guarded by itself.
+     */
+    private final Map<Object, Long> withoutBits = new IdentityHashMap<>();
+    private long withoutBitsCount;
+    @Nullable
+    private volatile Throwable failure;
+    private final LongAdder freezes = new LongAdder();
+    private final LongAdder freezeNanos = new LongAdder();
+    @VisibleForTesting
+    volatile Hook hook = point -> {};
 
     private final Object counting = new Object();
     /** Of every recent graph. Guarded by {@link #counting}, as the writes of the next. */
     private int queued;
     private volatile boolean isFull;
     private volatile long lastProgressNanos = nanoTime();
+    /** The time without progress, as far as {@link #failIfStalled} was called. Guarded by {@link #counting}. */
+    private long idleNanos;
+    private long idleSinceProgress = lastProgressNanos;
+    private long lastLookNanos = lastProgressNanos;
 
     private VectorStore(VectorStoreFiles files, VectorStoreFiles.Options options, VectorIds ids, Limits limits,
                         HeldVectors held, VectorBuilds builds, int maxIdsSetAside)
@@ -206,6 +329,7 @@ public final class VectorStore implements Closeable
         {
             FileSet opened = files.acquire();
             boolean hasRecentLog = false;
+            boolean hasBulkLog = false;
             try
             {
                 for (VectorSegment segment : opened.segments())
@@ -219,6 +343,7 @@ public final class VectorStore implements Closeable
                     checkReady(log);
                     if (log.kind() != VectorLog.Kind.RECENT)
                     {
+                        hasBulkLog = true;
                         log.replay((record, position) -> checkAllocated(record.id));
                         continue;
                     }
@@ -239,6 +364,8 @@ public final class VectorStore implements Closeable
                 if (graph != active)
                     graph.freeze();
             }
+            if (!opened.segments().isEmpty() || recents.size() > 1 || active.size() > 0 || hasBulkLog)
+                hasNoBits(this);
             FileSet set = files.acquire();
             Parts parts = new Parts(set.segments(), recents);
             LiveBits[] live = new LiveBits[parts.count()];
@@ -274,8 +401,8 @@ public final class VectorStore implements Closeable
             // a freeze that did not end wrote it into the next log too
             if (parts.find(record.id) >= 0)
                 return;
-            graph.add(record.id, record.token, record.key, position);
-            countQueued(1);
+            if (graph.add(record.id, record.token, record.key, position))
+                countQueued(1);
         });
         if (scan.damagedRecords > 0 || scan.damagedBytes > 0)
             logger.warn("{} has {} damaged records, in {} bytes: their vectors are lost", log.path(), scan.damagedRecords,
@@ -324,6 +451,27 @@ public final class VectorStore implements Closeable
     public void removeWriter(Writer writer)
     {
         writers.remove(writer);
+        synchronized (withoutBits)
+        {
+            withoutBits.remove(writer);
+        }
+    }
+
+    /**
+     * A refresh of the shard changed bits that no view got, as the shard serves in none. To be called before the writer
+     * forgets the ids. Until a {@link #liveness pass} that starts after this ends, no freeze leaves anything out.
+     */
+    public void refreshNotShown(Writer writer)
+    {
+        hasNoBits(writer);
+    }
+
+    private void hasNoBits(Object reason)
+    {
+        synchronized (withoutBits)
+        {
+            withoutBits.put(reason, ++withoutBitsCount);
+        }
     }
 
     public VectorIds ids()
@@ -333,23 +481,37 @@ public final class VectorStore implements Closeable
 
     /**
      * Writes a vector into the log and queues it. Before this call the {@link Writer} gives its id, so that no freeze
-     * takes it for a vector without a document. It is durable after the next {@link #sync}.
+     * takes it for a vector without a document. It is durable after the next {@link #sync}. Nothing happens when the store
+     * {@linkplain #hasFailed has failed}, as it does when the log cannot be written, nor when the vector is there already.
      */
     public void add(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
     {
-        synchronized (appending)
+        try
         {
-            checkOpen();
-            append(id, token, key, vector);
+            synchronized (appending)
+            {
+                checkOpen();
+                if (hasFailed())
+                    return;
+                append(active, id, token, key, vector);
+            }
+        }
+        catch (IOException e)
+        {
+            fail(e);
+            return;
         }
         builds.signal();
+        hook.at(Point.ADDED);
     }
 
-    /** Guarded by {@link #appending}. */
-    private void append(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
+    /** By one thread at a time for each graph: {@link #appending} guards the one that takes writes. */
+    private void append(RecentGraph graph, long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
     {
-        long record = active.log().append(id, token, key, vector);
-        active.add(id, token, key, record);
+        if (graph.find(id) >= 0)
+            return;
+        long record = graph.log().append(id, token, key, vector);
+        graph.add(id, token, key, record);
         countQueued(1);
     }
 
@@ -369,7 +531,7 @@ public final class VectorStore implements Closeable
             queued += change;
             if (queued >= limits.insertQueue)
             {
-                isFull = true;
+                isFull = !hasFailed();
             }
             else if (isFull && queued <= limits.insertQueue / 2)
             {
@@ -378,10 +540,60 @@ public final class VectorStore implements Closeable
             }
         }
         if (mayGoOn)
+            letWritersGoOn();
+    }
+
+    private void letWritersGoOn()
+    {
+        for (Writer writer : writers)
+            writer.mayGoOn();
+    }
+
+    /**
+     * The store takes no vector any more and syncs nothing, and its shards go on without it: the documents written from now
+     * on name vectors that it does not have. Until another store takes its place, the index cannot answer for the
+     * directory.
+     */
+    private void fail(Throwable cause)
+    {
+        synchronized (counting)
         {
-            for (Writer writer : writers)
-                writer.mayGoOn();
+            if (hasFailed())
+                return;
+            failure = cause;
+            isFull = false;
         }
+        logger.error("The vector store {} takes no vector any more", files.directory(), cause);
+        letWritersGoOn();
+    }
+
+    public boolean hasFailed()
+    {
+        return failure != null;
+    }
+
+    /**
+     * Fails the store when it has made no progress for the time of its limits although vectors are queued. To be called
+     * often: a pause of the process between two calls counts for {@link #MAX_LOOK_NANOS} only. Never waits.
+     */
+    public void failIfStalled(long now)
+    {
+        synchronized (counting)
+        {
+            long counted = Math.max(0, Math.min(now - lastLookNanos, MAX_LOOK_NANOS));
+            lastLookNanos = now;
+            if (queued == 0 || idleSinceProgress != lastProgressNanos)
+            {
+                idleSinceProgress = lastProgressNanos;
+                idleNanos = 0;
+                return;
+            }
+            idleNanos += counted;
+            if (idleNanos < limits.stallNanos || hasFailed() || isClosed)
+                return;
+        }
+        fail(new IOException("Nothing was inserted for " + TimeUnit.NANOSECONDS.toSeconds(limits.stallNanos)
+                             + " seconds, and " + queued() + " vectors wait"));
     }
 
     /**
@@ -408,15 +620,40 @@ public final class VectorStore implements Closeable
         return current.liveBytes();
     }
 
-    /** @return of the vectors that the store has, those that are not live, in percent */
-    public int deadPercent()
+    /** @return the vectors of the last view, live or not */
+    public long storedVectors()
     {
-        VectorView view = current;
-        long stored = view.storedVectors();
-        return stored == 0 ? 0 : (int) (100 * (stored - view.liveVectors()) / stored);
+        return current.storedVectors();
     }
 
-    /** @return when a vector was inserted last, or came to an empty queue after it */
+    /** @return the live vectors of the last view */
+    public long liveVectors()
+    {
+        return current.liveVectors();
+    }
+
+    /** @return the heap of the recent graphs of the last view */
+    public long recentBytes()
+    {
+        long bytes = 0;
+        for (RecentGraph graph : current.parts.recents)
+            bytes += graph.bytes();
+        return bytes;
+    }
+
+    /** @return the graphs that became a segment, or nothing when all their vectors were dead, since the store is open */
+    public long freezes()
+    {
+        return freezes.sum();
+    }
+
+    /** @return the time that threads spent in the steps of the freezes, those that failed included */
+    public long freezeNanos()
+    {
+        return freezeNanos.sum();
+    }
+
+    /** @return when a vector was inserted last or written by a freeze, or came to an empty queue after it */
     public long lastProgressNanos()
     {
         return lastProgressNanos;
@@ -441,15 +678,21 @@ public final class VectorStore implements Closeable
 
     /**
      * Makes every vector added before the call durable. A shard calls it after its documents that name them are fixed for
-     * a commit, and before this commit is durable.
+     * a commit, and before this commit is durable. A log that cannot be synced fails the store, and not the commit.
      */
     public void sync() throws IOException
     {
         VectorView view = acquire();
         try
         {
+            if (hasFailed())
+                return;
             for (VectorLog log : view.files.logs())
                 log.sync();
+        }
+        catch (IOException e)
+        {
+            fail(e);
         }
         finally
         {
@@ -472,7 +715,7 @@ public final class VectorStore implements Closeable
             VectorView view = current;
             if (view.tryAcquire())
                 return view;
-            checkOpen();
+            checkNotStopped();
         }
     }
 
@@ -483,7 +726,7 @@ public final class VectorStore implements Closeable
      */
     public VectorView next(Update update) throws IOException
     {
-        checkOpen();
+        checkNotStopped();
         return update.apply(current);
     }
 
@@ -500,17 +743,55 @@ public final class VectorStore implements Closeable
      *
      * @return the update that applies it, also to a view whose parts are others by then
      */
-    public Update resolve(LiveChange change)
+    public Update resolve(LiveChange change) throws IOException
     {
-        VectorView view = acquire();
-        try
+        Update resolved = new Resolved(change, null);
+        resolved.prepare();
+        return resolved;
+    }
+
+    private final class Resolved implements Update
+    {
+        private final LiveChange change;
+        /** Of a liveness pass, {@code null} for a refresh. */
+        @Nullable
+        private final ChangedMeanwhile meanwhile;
+        @Nullable
+        private volatile Places places;
+
+        private Resolved(LiveChange change, @Nullable ChangedMeanwhile meanwhile)
         {
-            Places found = new Places(change, view);
-            return last -> apply(change, last.parts == found.parts ? found : new Places(change, last), last);
+            this.change = change;
+            this.meanwhile = meanwhile;
         }
-        finally
+
+        @Override
+        public void prepare() throws IOException
         {
-            view.release();
+            VectorView view = acquire();
+            try
+            {
+                if (places == null || places.parts != view.parts)
+                    places = new Places(change, view);
+            }
+            finally
+            {
+                view.release();
+            }
+            hook.at(Point.PREPARED);
+        }
+
+        @Override
+        public boolean isPrepared()
+        {
+            return places.parts == current.parts;
+        }
+
+        @Override
+        public VectorView apply(VectorView last)
+        {
+            Places found = places.parts == last.parts ? places : new Places(change, last);
+            return meanwhile == null ? changed(change, found, last) : afterPass(change, found, last, meanwhile);
         }
     }
 
@@ -571,21 +852,28 @@ public final class VectorStore implements Closeable
         }
     }
 
-    private VectorView apply(LiveChange change, Places places, VectorView last)
+    /** What it does to {@link #setAside} and for a pass stays when the swap fails: the change is then made once more. */
+    private VectorView changed(LiveChange change, Places places, VectorView last)
     {
         boolean hasBulkLogs = last.hasBulkLogs();
-        LiveBits.Change[] bits = new LiveBits.Change[places.parts.count()];
+        ChangedMeanwhile meanwhile = changedMeanwhile;
+        LiveBits.Change[] bits = bitsOf(last);
         for (int part = 0; part < bits.length; part++)
         {
-            bits[part] = last.live(part).change();
-            if (places.deleted[part] != null)
-                places.deleted[part].forEach(bits[part]::clear);
+            LiveBits deleted = places.deleted[part];
+            if (deleted == null)
+                continue;
+            deleted.forEach(bits[part]::clear);
+            if (meanwhile != null)
+                deleted.forEach(meanwhile.positions[part]::set);
         }
         if (hasBulkLogs)
         {
             for (DeletedRange range : change.deleted)
                 setAside.add(range);
         }
+        if (meanwhile != null)
+            meanwhile.deleted.addAll(change.deleted);
         for (int i = 0; i < places.cleared.length; i++)
         {
             long place = places.cleared[i];
@@ -593,6 +881,7 @@ public final class VectorStore implements Closeable
                 bits[Parts.part(place)].clear(Parts.position(place));
             else if (hasBulkLogs)
                 setAside.add(change.cleared.getLong(i));
+            note(meanwhile, place, change.cleared.getLong(i), hasBulkLogs);
         }
         for (int i = 0; i < places.set.length; i++)
         {
@@ -601,11 +890,89 @@ public final class VectorStore implements Closeable
                 bits[Parts.part(place)].set(Parts.position(place));
             else if (hasBulkLogs)
                 setAside.remove(change.set.getLong(i));
+            note(meanwhile, place, change.set.getLong(i), hasBulkLogs);
         }
+        return withBits(last, last.parts, bits);
+    }
+
+    private static void note(@Nullable ChangedMeanwhile meanwhile, long place, long id, boolean hasBulkLogs)
+    {
+        if (meanwhile == null)
+            return;
+        if (place >= 0)
+            meanwhile.positions[Parts.part(place)].set(Parts.position(place));
+        else if (hasBulkLogs)
+            meanwhile.ids.add(id);
+    }
+
+    /** The parts are those from the start of the pass, as it excludes their changes. */
+    private VectorView afterPass(LiveChange change, Places places, VectorView last, ChangedMeanwhile meanwhile)
+    {
+        LiveBits.Change[] bits = bitsOf(last);
+        for (int part = 0; part < bits.length; part++)
+        {
+            if (places.deleted[part] != null)
+                places.deleted[part].forEach(bits[part]::clear);
+        }
+        for (int i = 0; i < places.cleared.length; i++)
+        {
+            long place = places.cleared[i];
+            long id = change.cleared.getLong(i);
+            if (place >= 0)
+                bits[Parts.part(place)].clear(Parts.position(place));
+            else if (last.hasBulkLogs() && !meanwhile.ids.contains(id))
+                setAside.add(id);
+        }
+        for (int i = 0; i < places.set.length; i++)
+        {
+            long place = places.set[i];
+            long id = change.set.getLong(i);
+            if (place >= 0 && !isDeleted(meanwhile.deleted, id, place, places.parts))
+                bits[Parts.part(place)].set(Parts.position(place));
+            else if (place < 0 && last.hasBulkLogs() && !meanwhile.ids.contains(id))
+                setAside.remove(id);
+        }
+        for (int part = 0; part < bits.length; part++)
+        {
+            LiveBits now = last.live(part);
+            LiveBits.Change result = bits[part];
+            BitSet kept = meanwhile.positions[part];
+            for (int position = kept.nextSetBit(0); position >= 0; position = kept.nextSetBit(position + 1))
+            {
+                if (now.get(position))
+                    result.set(position);
+                else
+                    result.clear(position);
+            }
+        }
+        // the same parts in another object, so that a refresh looks again for the live vectors of what it deletes
+        return withBits(last, new Parts(last.parts.segments, last.parts.recents), bits);
+    }
+
+    private static boolean isDeleted(List<DeletedRange> ranges, long id, long place, Parts parts)
+    {
+        for (DeletedRange range : ranges)
+        {
+            if (range.covers(id, parts.token(place)))
+                return true;
+        }
+        return false;
+    }
+
+    private static LiveBits.Change[] bitsOf(VectorView view)
+    {
+        LiveBits.Change[] bits = new LiveBits.Change[view.parts.count()];
+        for (int part = 0; part < bits.length; part++)
+            bits[part] = view.live(part).change();
+        return bits;
+    }
+
+    private static VectorView withBits(VectorView last, Parts parts, LiveBits.Change[] bits)
+    {
         LiveBits[] live = new LiveBits[bits.length];
         for (int part = 0; part < bits.length; part++)
             live[part] = bits[part].done();
-        return new VectorView(shared(last), last.parts, live);
+        return new VectorView(shared(last), parts, live);
     }
 
     /** @return the files of the view, acquired once more */
@@ -623,15 +990,82 @@ public final class VectorStore implements Closeable
     }
 
     /**
-     * Runs a liveness pass and publishes what it found, in one view. No set of files is published meanwhile, so that an id
-     * that it finds stays where it is, and no freeze leaves out a vector that it makes live.
+     * Runs a liveness pass over every document whose vector can be here, also of the shards that are in no view, and
+     * publishes what it found, in one view. No set of files is published meanwhile, so that an id that it finds stays where
+     * it is. The shards can write and refresh: what they change meanwhile is not changed back. An id of a bulk log is set or
+     * cleared only when the pass names it, and not by a range.
      */
     public void liveness(LivenessPass pass) throws IOException
     {
+        liveness(pass, null);
+    }
+
+    /** As {@link #liveness(LivenessPass)}, over the documents of one shard: the pass changes no bit of the others. */
+    public void livenessOf(Writer writer, LivenessPass pass) throws IOException
+    {
+        liveness(pass, writer);
+    }
+
+    private void liveness(LivenessPass pass, @Nullable Writer writer) throws IOException
+    {
         synchronized (changing)
         {
-            publisher.publish(this, resolve(pass.run()));
+            publishAgain();
+            Map<Object, Long> reasons;
+            synchronized (withoutBits)
+            {
+                reasons = new IdentityHashMap<>(withoutBits);
+            }
+            if (writer != null)
+                reasons.keySet().removeIf(reason -> reason != writer);
+            try
+            {
+                // by the publisher: a refresh is then either in the views that the pass reads, or noted
+                publisher.publish(this, last -> {
+                    changedMeanwhile = new ChangedMeanwhile(last.parts.count());
+                    return new VectorView(shared(last), last.parts, last.copyOfLive());
+                });
+                Update result = new Resolved(pass.run(), changedMeanwhile);
+                hook.at(Point.PASS_READ);
+                publisher.publish(this, result);
+            }
+            finally
+            {
+                changedMeanwhile = null;
+            }
+            synchronized (withoutBits)
+            {
+                // not one that came meanwhile, which has another number
+                reasons.forEach(withoutBits::remove);
+            }
         }
+    }
+
+    /**
+     * Publishes a change of the files that is durable. When that fails the next change does it first, or the next step of a
+     * freeze. Guarded by {@link #changing}.
+     */
+    private void publishFiles(FilesChange change) throws IOException
+    {
+        unpublished = change;
+        hook.at(Point.FILES_CHANGED);
+        publisher.publish(this, change.update);
+        unpublished = null;
+        if (!current.hasBulkLogs())
+            setAside.clear();
+        if (change.added != null)
+        {
+            change.added.release();
+            liveAgain = null;
+        }
+    }
+
+    /** Guarded by {@link #changing}. */
+    private void publishAgain() throws IOException
+    {
+        FilesChange change = unpublished;
+        if (change != null)
+            publishFiles(change);
     }
 
     /** @return a new bulk log, listed by the manifest and by the next views */
@@ -640,16 +1074,17 @@ public final class VectorStore implements Closeable
         synchronized (changing)
         {
             checkOpen();
+            publishAgain();
             VectorLog log = files.newLog(VectorLog.Kind.BULK);
             commit(files.change().add(log), log);
-            publisher.publish(this, last -> new VectorView(files.acquire(), last.parts, last.copyOfLive()));
+            publishFiles(new FilesChange(last -> new VectorView(files.acquire(), last.parts, last.copyOfLive()), null));
             return log;
         }
     }
 
     /**
      * Publishes the segment made from a bulk log, in the place of the log. Its vectors are live, but for the ids that were
-     * set aside since they came.
+     * set aside since they came. When only the publication fails the segment is in the store, and is published later.
      *
      * @param takenLength the length of the log up to which its vectors are in the segment
      * @param segment its reference is taken over, unless this fails
@@ -659,13 +1094,19 @@ public final class VectorStore implements Closeable
         synchronized (changing)
         {
             checkOpen();
+            publishAgain();
             files.change().remove(log, takenLength).add(segment).commit();
-            publisher.publish(this, last -> {
-                VectorView next = withSegment(last, files.acquire(), segment, setAside.bitsOf(segment));
-                if (!next.hasBulkLogs())
-                    setAside.clear();
-                return next;
-            });
+            try
+            {
+                publishFiles(new FilesChange(last -> withSegment(last, files.acquire(), segment, setAside.bitsOf(segment)),
+                                             null));
+            }
+            catch (Throwable t)
+            {
+                logger.error("The segment {} cannot be published yet", segment.number(), t);
+                JVMStabilityInspector.inspectThrowable(t);
+                builds.signal();
+            }
         }
     }
 
@@ -765,11 +1206,14 @@ public final class VectorStore implements Closeable
         return oldestFrozen() != null;
     }
 
-    /** @return whether a frozen graph has all its vectors, and can become a segment */
-    boolean isFrozenComplete()
+    /**
+     * @return whether {@link #finishFreeze} has something to do: a frozen graph has all its vectors, and can become a
+     * segment, or the last one was not published
+     */
+    boolean canEndFreeze()
     {
         RecentGraph oldest = oldestFrozen();
-        return oldest != null && oldest.queued() == 0;
+        return unpublished != null || oldest != null && oldest.queued() == 0;
     }
 
     /**
@@ -781,18 +1225,20 @@ public final class VectorStore implements Closeable
         synchronized (changing)
         {
             checkNotStopped();
-            // most of it, without the writers waiting; before the new log is there, which a failure would leave behind
-            active.log().sync();
-            RecentGraph next = newGraph(addLog());
+            publishAgain();
+            if (unusedLog == null)
+                unusedLog = addLog();
+            RecentGraph next = newGraph(unusedLog);
             try
             {
+                // the log is not synced: until its segment replaces it, the commits of the shards do that when they need it
                 synchronized (appending)
                 {
-                    active.log().sync();
                     publisher.publish(this, last -> withRecent(last, files.acquire(), next));
                     active.freeze();
                     active = next;
                 }
+                unusedLog = null;
             }
             finally
             {
@@ -815,22 +1261,30 @@ public final class VectorStore implements Closeable
      */
     void finishFreeze() throws IOException
     {
+        long start = nanoTime();
         RecentGraph graph;
         synchronized (changing)
         {
+            checkNotStopped();
+            if (unpublished != null)
+            {
+                publishAgain();
+                freezes.increment();
+                return;
+            }
             graph = oldestFrozen();
             if (graph == null || !graph.tryAcquire())
                 throw new IllegalStateException("No graph of " + files.directory() + " is frozen");
         }
         try
         {
-            while (!writeFrozen(graph))
-                logger.debug("The vectors that the segment of {} leaves out are live again: it is made again",
-                             graph.log().path());
+            writeFrozen(graph);
+            freezes.increment();
         }
         finally
         {
             graph.release();
+            freezeNanos.add(nanoTime() - start);
         }
     }
 
@@ -840,56 +1294,73 @@ public final class VectorStore implements Closeable
             throw new OperationStoppedException();
     }
 
-    /** @return whether the segment is published; {@code false} when it leaves out too many vectors that are live now */
-    private boolean writeFrozen(RecentGraph graph) throws IOException
+    private void writeFrozen(RecentGraph graph) throws IOException
     {
-        // before the bits: an id that does not wait any more has its bit then
+        // in this order: who forgets an id that waits has said before that the bits are missing, and who ends that, or
+        // shows the id, has set its bit before
         LongHashSet waiting = new LongHashSet();
         for (Writer writer : writers)
             writer.forEachWaiting(waiting::add);
+        hook.at(Point.WAITING_READ);
+        boolean isEveryVectorKept;
+        synchronized (withoutBits)
+        {
+            isEveryVectorKept = !withoutBits.isEmpty();
+        }
         LiveBits before = liveOf(graph);
         BitSet leftOut = new BitSet();
         for (int position = 0; position < graph.size(); position++)
         {
             long id = graph.id(position);
-            if (!before.get(position) && !waiting.contains(id) && !held.isHeld(id, graph.token(position)))
+            // a try that failed can have moved it
+            if (isInLaterGraph(id)
+                || !isEveryVectorKept && !before.get(position) && !waiting.contains(id)
+                   && !held.isHeld(id, graph.token(position)))
                 leftOut.set(position);
         }
-        FrozenVectors vectors = new FrozenVectors(graph, leftOut, () -> isClosed);
+        FrozenVectors vectors = new FrozenVectors(graph, leftOut, () -> {
+            lastProgressNanos = nanoTime();
+            return isClosed;
+        });
         VectorSegment segment = vectors.size() == 0
                                 ? null
                                 : files.newSegment(vectors, graph.finished(leftOut)).nodes(vectors).write();
-        boolean isPublished = false;
+        boolean isCommitted = false;
         try
         {
+            hook.at(Point.SEGMENT_WRITTEN);
             LiveBits bits = vectors.bitsOf(before);
             synchronized (changing)
             {
                 checkNotStopped();
-                // only a liveness pass can have done it, and none runs now
                 IntArrayList back = new IntArrayList();
-                liveOf(graph).forEachChange(before, position -> {
+                liveOf(graph).forEach(position -> {
                     if (leftOut.get(position))
                         back.addInt(position);
                 });
-                if (back.size() > limits.insertQueue)
-                    return false;
-                if (!back.isEmpty())
-                    appendAgain(graph, back);
+                RecentGraph later = appendAgain(graph, back);
+                hook.at(Point.LIVE_AGAIN_WRITTEN);
                 VectorStoreFiles.Change change = files.change().remove(graph.log(), graph.frozenLength());
                 if (segment != null)
                     change.add(segment);
                 change.commit();
-                isPublished = true;
-                publisher.publish(this, last -> withoutRecent(last, graph, segment, vectors, before, bits, back));
+                isCommitted = true;
+                publishFiles(new FilesChange(last -> withoutRecent(last, graph, segment, vectors, before, bits, back, later),
+                                             later));
             }
         }
         finally
         {
-            if (!isPublished && segment != null)
+            if (!isCommitted && segment != null)
                 segment.release();
         }
-        return true;
+    }
+
+    /** @return whether an earlier try to end the freeze has written the vector to another log */
+    private boolean isInLaterGraph(long id)
+    {
+        RecentGraph later = liveAgain;
+        return active.find(id) >= 0 || later != null && later.find(id) >= 0;
     }
 
     private LiveBits liveOf(RecentGraph graph)
@@ -905,25 +1376,52 @@ public final class VectorStore implements Closeable
         }
     }
 
-    /** The vectors go to the log that takes writes, under their ids, before the one that has them is removed. */
-    private void appendAgain(RecentGraph graph, IntArrayList positions) throws IOException
+    /**
+     * Writes the vectors that the segment leaves out and that are live again to another log, under their ids, before the one
+     * that has them is removed: to that which takes writes, or to one of their own when they are more than the queue may
+     * have. Guarded by {@link #changing}.
+     *
+     * @return the graph of a log of their own, {@code null} when they have none
+     */
+    @Nullable
+    private RecentGraph appendAgain(RecentGraph graph, IntArrayList positions) throws IOException
     {
-        synchronized (appending)
+        if (positions.isEmpty() && liveAgain == null)
+            return null;
+        if (positions.size() > limits.insertQueue && liveAgain == null)
+            liveAgain = newGraph(addLog());
+        RecentGraph later = liveAgain;
+        if (later == null)
         {
-            for (int i = 0; i < positions.size(); i++)
+            synchronized (appending)
             {
-                int position = positions.getInt(i);
-                // a try that failed after this can have done it
-                if (active.find(graph.id(position)) < 0)
-                    append(graph.id(position), graph.token(position), graph.key(position), graph.vector(position));
+                appendAgain(graph, positions, active);
+                active.log().sync();
             }
-            active.log().sync();
+        }
+        else
+        {
+            appendAgain(graph, positions, later);
+            later.log().sync();
+            later.freeze();
         }
         builds.signal();
+        return later;
+    }
+
+    private void appendAgain(RecentGraph graph, IntArrayList positions, RecentGraph target) throws IOException
+    {
+        for (int i = 0; i < positions.size(); i++)
+        {
+            int position = positions.getInt(i);
+            if (!isInLaterGraph(graph.id(position)))
+                append(target, graph.id(position), graph.token(position), graph.key(position), graph.vector(position));
+        }
     }
 
     private VectorView withoutRecent(VectorView last, RecentGraph graph, @Nullable VectorSegment segment,
-                                     FrozenVectors vectors, LiveBits before, LiveBits bits, IntArrayList back)
+                                     FrozenVectors vectors, LiveBits before, LiveBits bits, IntArrayList back,
+                                     @Nullable RecentGraph later)
     {
         int part = last.parts.segments.size() + last.parts.recents.indexOf(graph);
         LiveBits now = last.live(part);
@@ -937,17 +1435,23 @@ public final class VectorStore implements Closeable
             live.add(segments.size(), vectors.update(bits, before, now));
             segments.add(segment);
         }
-        if (!back.isEmpty())
+        if (later != null)
         {
-            int newest = live.size() - 1;
-            RecentGraph target = recents.get(recents.size() - 1);
-            LiveBits.Change change = live.get(newest).change();
-            for (int i = 0; i < back.size(); i++)
+            // before the one that takes writes, which is the last
+            recents.add(recents.size() - 1, later);
+            live.add(live.size() - 1, LiveBits.NONE);
+        }
+        for (int i = recents.size() - (later == null ? 1 : 2); i < recents.size(); i++)
+        {
+            RecentGraph target = recents.get(i);
+            LiveBits.Change change = live.get(segments.size() + i).change();
+            for (int j = 0; j < back.size(); j++)
             {
-                if (now.get(back.getInt(i)))
-                    change.set(target.find(graph.id(back.getInt(i))));
+                int position = target.find(graph.id(back.getInt(j)));
+                if (position >= 0 && now.get(back.getInt(j)))
+                    change.set(position);
             }
-            live.set(newest, change.done());
+            live.set(segments.size() + i, change.done());
         }
         return new VectorView(files.acquire(), new Parts(segments, recents), live.toArray(new LiveBits[0]));
     }
@@ -969,6 +1473,8 @@ public final class VectorStore implements Closeable
         synchronized (changing)
         {
             current.release();
+            if (liveAgain != null)
+                liveAgain.release();
             files.close();
         }
     }

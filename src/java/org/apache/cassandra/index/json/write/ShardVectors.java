@@ -465,6 +465,16 @@ public final class ShardVectors implements VectorStore.Writer
         return store.resolve(change);
     }
 
+    /**
+     * To be called before {@link #afterRefresh} when the shard is in no view, so that none has the changes: the store then
+     * keeps every vector until a liveness pass ends, and the ids can be forgotten.
+     */
+    synchronized void refreshNotShown()
+    {
+        if (!decided.isEmpty() || !deletedTokens.isEmpty())
+            store.refreshNotShown(this);
+    }
+
     /** To be called once the view is published. Without it, as after a failure, the next refresh makes the changes. */
     synchronized void afterRefresh()
     {

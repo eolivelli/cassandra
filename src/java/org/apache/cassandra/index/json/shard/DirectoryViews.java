@@ -42,6 +42,9 @@ import org.apache.cassandra.utils.concurrent.RefCounted;
  */
 public final class DirectoryViews implements AutoCloseable, VectorStore.Publisher
 {
+    /** How often a change is prepared again outside the lock, before it is under it. */
+    private static final int MAX_PREPARATIONS = 3;
+
     private final LongSupplier ids;
     /** The vector stores of the directory by the nonce of their index. */
     private final Map<String, VectorStore> stores;
@@ -109,19 +112,44 @@ public final class DirectoryViews implements AutoCloseable, VectorStore.Publishe
      * here nothing changes: what its documents name is found when it enters a view.
      *
      * @param updates of the vector stores, whose live bits are changed in the same view; they never wait
+     * @return whether the shard serves here, and a view shows the refresh
      */
-    public void refreshed(IndexShard shard, Map<VectorStore, VectorStore.Update> updates) throws IOException
+    public boolean refreshed(IndexShard shard, Map<VectorStore, VectorStore.Update> updates) throws IOException
     {
-        Ref<DirectoryView> previous;
-        synchronized (this)
+        for (int tries = 1; ; tries++)
         {
-            previous = current;
-            if (previous == null || previous.get().reader(shard) == null)
-                return;
-            List<IndexShard> refreshed = List.of(shard);
-            swap(refreshed, refreshed, updates);
+            for (VectorStore.Update update : updates.values())
+                update.prepare();
+            Ref<DirectoryView> previous;
+            synchronized (this)
+            {
+                previous = current;
+                if (previous == null || previous.get().reader(shard) == null)
+                    return false;
+                if (tries < MAX_PREPARATIONS && !arePrepared(updates.values()))
+                    continue;
+                List<IndexShard> refreshed = List.of(shard);
+                swap(refreshed, refreshed, updates);
+            }
+            previous.release();
+            return true;
         }
-        previous.release();
+    }
+
+    private static boolean arePrepared(Collection<VectorStore.Update> updates)
+    {
+        for (VectorStore.Update update : updates)
+        {
+            if (!update.isPrepared())
+                return false;
+        }
+        return true;
+    }
+
+    /** @return the vector stores of the directory */
+    public Collection<VectorStore> stores()
+    {
+        return stores.values();
     }
 
     /**
@@ -130,6 +158,8 @@ public final class DirectoryViews implements AutoCloseable, VectorStore.Publishe
     @Override
     public void publish(VectorStore store, VectorStore.Update update) throws IOException
     {
+        // its store changes no files meanwhile, so what it prepares is still right under the lock
+        update.prepare();
         Ref<DirectoryView> previous;
         synchronized (this)
         {
