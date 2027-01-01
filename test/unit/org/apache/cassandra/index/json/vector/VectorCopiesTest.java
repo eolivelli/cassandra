@@ -270,7 +270,7 @@ public class VectorCopiesTest
             graph.insert(graph.takeQueued());
             assertThat(similarity.similarityTo(graph.stored(0))).isEqualTo(expected);
             assertThat(similarity.similarityTo(graph.stored(1))).isEqualTo(expected);
-            assertThat(similarity.similarityTo(log.newReader().stored(second))).isEqualTo(expected);
+            assertThat(similarity.similarityTo(log.read(second).stored)).isEqualTo(expected);
             graph.release();
 
             SharedNodeLists lists = new SharedNodeLists();

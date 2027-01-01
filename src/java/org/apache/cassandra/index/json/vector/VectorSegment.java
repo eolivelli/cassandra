@@ -48,8 +48,9 @@ import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
  * ordinal, and there is no other copy of the vectors in a store.
  * <p>
  * A vector can be absent although the segment has its ordinal: its stored bytes are damaged, or no document named it
- * when the keys were written again. Its id is not found, and no walk goes on from a damaged one. The segment stays
- * in use without these.
+ * when the keys were written again. Its id is not found, and it never comes back in this segment. A walk does not go on
+ * from a damaged one, unless it is the node of others: then an equal vector of these takes its place, and where there is
+ * none all of them are absent. The segment stays in use without these.
  * <p>
  * The accessors are for whoever holds a reference. Those that return a reader, or a source, give one thread its own.
  * They throw an {@link IllegalStateException} for what is damaged or was not read.
@@ -71,6 +72,8 @@ public final class VectorSegment extends SharedFiles
 
     /** With more damaged vectors than this the graph has to be built again, without them. */
     static final int MAX_DAMAGED_VECTORS = 10_000;
+    /** With more vectors without a name than this the segment has to be built again: 400 kB of heap. */
+    static final int MAX_UNNAMED_VECTORS = 100_000;
 
     final SegmentEntry entry;
     /** What was written for this object, and not taken from an earlier one of the same segment. */
@@ -155,7 +158,13 @@ public final class VectorSegment extends SharedFiles
         if (!damagedParts.contains(Part.GRAPH) && !damagedParts.contains(Part.SHARED_NODES))
             unlessDamaged(Part.GRAPH, this::checkRecords);
         if (graph != null)
+        {
             checkUseful(entry.damaged.size(), entry.damaged);
+            OrdinalSet unreachable = withoutNode(entry.damaged);
+            if (unreachable == null || !entry.damaged.containsAll(unreachable))
+                damaged(Part.GRAPH, new CorruptVectorFileException("The damaged nodes in " + path(Kind.GRAPH)
+                                                                   + " have too many other vectors"));
+        }
         if (entry.codes != null)
             unlessDamaged(Part.CODES, this::openCodes);
     }
@@ -199,7 +208,10 @@ public final class VectorSegment extends SharedFiles
         synchronized (this)
         {
             if (ids != null)
+            {
                 replacedIds.add(ids);
+                ids.file().unlock();
+            }
             ids = opened;
             idsPath = intact.get(0);
         }
@@ -413,14 +425,65 @@ public final class VectorSegment extends SharedFiles
         return entry.damaged.contains(ordinal) || entry.unnamed.contains(ordinal);
     }
 
-    /** Calls back with each ordinal whose vector is absent, some of them twice. */
+    /** @return whether the stored vector is damaged, or that of its node: also when the manifest does not list it yet */
+    boolean isDamaged(int ordinal)
+    {
+        return entry.damaged.contains(ordinal) || newlyDamaged.contains(ordinal);
+    }
+
+    /** @return a vector with the bytes of a node that others share, -1 when no intact one is known */
+    int equalToNode(int node)
+    {
+        SharedNodes shared = sharedNodes;
+        int list = shared == null ? -1 : shared.listOfNode(node);
+        return list < 0 ? -1 : shared.equalToNode(list, this::isDamaged);
+    }
+
+    /**
+     * @return the vectors that no walk finds without the damaged ones, as no equal one can take the place of their node;
+     * {@code null} when they are too many to be listed
+     */
+    @Nullable
+    private OrdinalSet withoutNode(OrdinalSet damaged)
+    {
+        SharedNodes shared = sharedNodes;
+        if (shared == null)
+            return OrdinalSet.EMPTY;
+        IntArrayList without = new IntArrayList();
+        for (int i = 0; i < damaged.size(); i++)
+        {
+            int list = shared.listOfNode(damaged.get(i));
+            if (list < 0 || shared.equalToNode(list, damaged::contains) >= 0)
+                continue;
+            if (without.size() + shared.end(list) - shared.start(list) > MAX_DAMAGED_VECTORS)
+                return null;
+            for (int entry = shared.start(list); entry < shared.end(list); entry++)
+                without.addInt(shared.ordinal(entry));
+        }
+        return OrdinalSet.of(without.toIntArray());
+    }
+
+    /**
+     * @return the entry with what was found damaged since it was made, and with the vectors that had such a node. When
+     * these are too many they are left out: the graph is then damaged
+     * @throws CorruptVectorFileException when no vector is left
+     */
+    SegmentEntry entryWithNewDamage() throws CorruptVectorFileException
+    {
+        OrdinalSet damaged = entry.damaged.with(newlyDamaged);
+        if (damaged.size() >= entry.vectors)
+            throw new CorruptVectorFileException(path(Kind.GRAPH) + " has no stored vector that is intact");
+        OrdinalSet without = withoutNode(damaged);
+        OrdinalSet all = without == null ? damaged : damaged.with(without);
+        return entry.withDamaged(all.size() > MAX_DAMAGED_VECTORS || all.size() >= entry.vectors ? damaged : all);
+    }
+
+    /** Calls back with each ordinal whose vector is absent. */
     void forEachAbsent(IntConsumer ordinals)
     {
-        for (OrdinalSet absent : List.of(entry.damaged, entry.unnamed))
-        {
-            for (int i = 0; i < absent.size(); i++)
-                ordinals.accept(absent.get(i));
-        }
+        OrdinalSet absent = entry.damaged.with(entry.unnamed);
+        for (int i = 0; i < absent.size(); i++)
+            ordinals.accept(absent.get(i));
     }
 
     /**
@@ -444,10 +507,15 @@ public final class VectorSegment extends SharedFiles
      */
     CorruptVectorFileException damagedVector(int ordinal, @Nullable IOException cause)
     {
-        if (!entry.damaged.contains(ordinal))
-            damagedVectors(OrdinalSet.of(ordinal));
+        noteDamaged(ordinal);
         return new CorruptVectorFileException("The stored vector " + ordinal + " in " + path(Kind.GRAPH) + " is damaged",
                                               cause);
+    }
+
+    void noteDamaged(int ordinal)
+    {
+        if (!isDamaged(ordinal))
+            damagedVectors(OrdinalSet.of(ordinal));
     }
 
     private void damagedVectors(OrdinalSet ordinals)
@@ -488,6 +556,38 @@ public final class VectorSegment extends SharedFiles
             damagedVectors(unlisted);
     }
 
+    /**
+     * Takes the mappings of the files that are also those of another object of the segment, with their locked memory: there
+     * can be no room to lock them twice. Nobody reads this object yet.
+     */
+    void shareMappings(VectorSegment other)
+    {
+        SegmentIds otherIds;
+        Path otherPath;
+        synchronized (other)
+        {
+            otherIds = other.ids;
+            otherPath = other.idsPath;
+        }
+        if (ids != null && otherIds != null && idsPath.equals(otherPath) && otherIds.file().share())
+        {
+            ids.file().close();
+            ids = otherIds;
+        }
+        MappedCodes otherCodes = other.codes;
+        if (codes != null && otherCodes != null && entry.codesNumber == other.entry.codesNumber && otherCodes.file().share())
+        {
+            codes.file().close();
+            codes = otherCodes;
+        }
+        SharedNodes otherNodes = other.sharedNodes;
+        if (sharedNodes != null && otherNodes != null && otherNodes.file().share())
+        {
+            sharedNodes.file().close();
+            sharedNodes = otherNodes;
+        }
+    }
+
     private int entryNode()
     {
         try (OnDiskGraphIndex.View view = graph.getView())
@@ -522,15 +622,15 @@ public final class VectorSegment extends SharedFiles
     }
 
     /**
-     * The reader throws a {@link CorruptVectorFileException} when a record cannot be that of its node: the segment is
-     * then to be verified.
+     * The reader goes on over a stored vector that is damaged, and notes it: see {@link #hasNewDamage}. It throws a {@link
+     * CorruptVectorFileException} when a record cannot be that of its node: the segment is then to be verified.
      *
      * @param kept the records that stay in memory
      * @return the reader for a {@code View} of the graph
      */
     public RecordReader newRecordReader(int kept)
     {
-        return new RecordReader(graphFile, entry.layout, directory.vectors.bytes(), graph().getDegree(0), kept, entry.damaged,
+        return new RecordReader(graphFile, entry.layout, directory.vectors, graph().getDegree(0), kept, newVectorReader(),
                                 directory.nativeBytes);
     }
 

@@ -479,12 +479,12 @@ public final class VectorStoreFiles implements Closeable
 
     /**
      * Makes the codes of a segment again from its stored vectors, when the codes or their codebook are lost or a newer
-     * codebook is there. The graph stays.
+     * codebook is there. The graph stays. What is found damaged meanwhile is listed, as by {@link #withoutDamaged}.
      *
      * @return the segment with the new codes: a {@link Change} removes the number of the segment and adds this one, which
      * has the same number. Or it is released
-     * @throws CorruptVectorFileException when a stored vector is damaged that the manifest does not list, or something
-     * else of the segment: see its state and {@link VectorSegment#hasNewDamage}
+     * @throws CorruptVectorFileException when something else of the segment is damaged, or too many of its vectors: see its
+     * state
      * @throws IllegalStateException when the store is closed, also if that happens meanwhile
      */
     public VectorSegment newCodes(VectorSegment segment, Codebook codebook) throws IOException
@@ -495,19 +495,20 @@ public final class VectorStoreFiles implements Closeable
 
     /**
      * Writes the tokens and the keys of a segment again, when one of the files is damaged. Nothing else changes, but that
-     * the vectors without a name are absent from then on.
+     * the vectors without a name are absent from then on, whatever the names of a later call are.
      *
      * @return the segment with the new files, as that of {@link #newCodes}
+     * @throws TooManyUnnamedVectorsException when the segment has to be built again instead
      */
     public VectorSegment newNames(VectorSegment segment, VectorNames names) throws IOException
     {
         ReadFile.checkNotInterrupted();
-        return SegmentWriter.withNames(directory, segment, names, allocateFile());
+        return SegmentWriter.withNames(directory, segment, names, allocateFile(), VectorSegment.MAX_UNNAMED_VECTORS);
     }
 
     /**
-     * Lists the stored vectors that were found damaged, so that nothing uses them any more. No file is written but the
-     * manifest.
+     * Lists the stored vectors that were found damaged, so that nothing uses them any more, and with them those that shared
+     * such a node and that no walk would find. No file is written but the manifest.
      *
      * @return the segment without these vectors, as that of {@link #newCodes}
      */
@@ -667,7 +668,8 @@ public final class VectorStoreFiles implements Closeable
         for (VectorSegment segment : current.segments())
         {
             if (segment.number() == added.number() && segment.paths().containsAll(shared)
-                && added.entry.damaged.containsAll(segment.entry.damaged))
+                && added.entry.damaged.containsAll(segment.entry.damaged)
+                && added.entry.unnamed.containsAll(segment.entry.unnamed))
                 return;
         }
         throw new IllegalArgumentException("Segment " + added.number() + " was made from one that " + directory.path

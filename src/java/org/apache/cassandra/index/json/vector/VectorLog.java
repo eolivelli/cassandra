@@ -55,7 +55,8 @@ import org.apache.cassandra.utils.SyncUtil;
  * <p>
  * Records are taken only while a restart is sure to find the file: from the change that adds it to the one that removes
  * it. The latter stops them before it writes the manifest, and is refused when there are more than were taken from the
- * log: so all of them are in the log or in what replaces it, whichever a restart finds. A thread that is interrupted in {@link #append} or {@link #sync} makes them fail for good.
+ * log: so all of them are in the log or in what replaces it, whichever a restart finds. A thread that is interrupted in
+ * {@link #append} or {@link #sync} makes them fail for good.
  */
 public final class VectorLog extends SharedFiles
 {
@@ -119,7 +120,7 @@ public final class VectorLog extends SharedFiles
     public interface Consumer
     {
         /**
-         * @param position that of {@link #read} and of the {@link Reader}
+         * @param position that of {@link #read}
          */
         void accept(Record record, long position) throws IOException;
     }
@@ -151,44 +152,6 @@ public final class VectorLog extends SharedFiles
             this.damagedRecords = damagedRecords;
             this.damagedBytes = damagedBytes;
             this.tailBytes = tailBytes;
-        }
-    }
-
-    /**
-     * Reads vectors without a check, as a search does. The caller knows which form the record has. For one thread, while
-     * the log is acquired.
-     */
-    public static final class Reader
-    {
-        private final ReadFile file;
-        private final int dimension;
-        private final int storedBytes;
-
-        private Reader(ReadFile file, int dimension, int storedBytes)
-        {
-            this.file = file;
-            this.dimension = dimension;
-            this.storedBytes = storedBytes;
-        }
-
-        /** @return the vector of a record that has the full one */
-        public VectorFloat<?> vector(long position) throws IOException
-        {
-            return decode(read(position, dimension * Float.BYTES), dimension);
-        }
-
-        /** @return the vector of a record that has the stored one */
-        public ByteBuffer stored(long position) throws IOException
-        {
-            return read(position, storedBytes);
-        }
-
-        private ByteBuffer read(long position, int length) throws IOException
-        {
-            ByteBuffer bytes = ByteBuffer.allocate(length);
-            file.readFully(bytes, position);
-            bytes.flip();
-            return bytes;
         }
     }
 
@@ -353,7 +316,7 @@ public final class VectorLog extends SharedFiles
     /**
      * Appends a full vector to the log of a recent graph. It is durable after the next {@link #sync}.
      *
-     * @return the position of the record, for {@link #read} and the {@link Reader}
+     * @return the position of the record, for {@link #read}
      * @throws LogNotWritableException when the vector has to go into another log
      */
     public long append(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
@@ -449,12 +412,6 @@ public final class VectorLog extends SharedFiles
             }
             synced = upTo;
         }
-    }
-
-    public Reader newReader()
-    {
-        checkOpen();
-        return new Reader(reads, dimension, storedBytes);
     }
 
     /**

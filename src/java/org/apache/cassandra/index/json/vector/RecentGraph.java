@@ -52,7 +52,8 @@ import org.apache.cassandra.utils.ObjectSizes;
  * compared as it is {@linkplain StoredVectors#decode decoded}.
  * <p>
  * The {@linkplain #stored stored vector} of a position is made once, when it is inserted or when a search needs it
- * before, and kept outside the heap. Searches compare with it, and the segment gets it.
+ * before, and kept outside the heap. Searches compare with it, and the segment gets it. Every read of the log compares the
+ * checksums, so that no damaged vector comes to a segment: one whose record is damaged is lost, and never gets a node.
  * <p>
  * Thread-safe. It lives as long as somebody has a reference: the store, each view, and each thread that inserts. Its
  * heap counts in the {@link RecentSpace}, and the stored vectors exist, until the last one is released.
@@ -144,6 +145,8 @@ public final class RecentGraph
     private final IntArrayQueue queue = new IntArrayQueue(MISSING);
     /** The positions that threads insert now. */
     private final IntHashSet inserting = new IntHashSet();
+    /** The positions whose record is damaged. Their ids are not in {@link #positions}. */
+    private final BitSet lost = new BitSet();
     private long bytes;
     private long frozenLength;
 
@@ -283,16 +286,20 @@ public final class RecentGraph
     /**
      * @return the vector of any position, which a position in the queue has in the log only: the full one, or what the
      * stored one gives when the record has no other
+     * @throws CorruptVectorFileException when the record is damaged: a search leaves the vector out
      */
     public VectorFloat<?> vector(int position) throws IOException
     {
         VectorFloat<?> vector = vectorOnHeap(position);
         if (vector != null)
             return vector;
-        return has(position, IS_STORED) ? encoding.decode(stored(position)) : log.newReader().vector(record(position));
+        return has(position, IS_STORED) ? encoding.decode(stored(position)) : log.read(record(position)).vector;
     }
 
-    /** @return the stored vector of any position, outside the heap: valid while the caller has its reference */
+    /**
+     * @return the stored vector of any position, outside the heap: valid while the caller has its reference
+     * @throws CorruptVectorFileException as {@link #vector}
+     */
     public ByteBuffer stored(int position) throws IOException
     {
         AtomicIntegerArray numbers = chunk(position).stored;
@@ -301,7 +308,7 @@ public final class RecentGraph
         if (number == 0)
         {
             // two threads can encode it, and get the same bytes
-            ByteBuffer stored = has(position, IS_STORED) ? log.newReader().stored(record(position))
+            ByteBuffer stored = has(position, IS_STORED) ? log.read(record(position)).stored
                                                          : encoding.encode(vector(position));
             synchronized (storedVectors)
             {
@@ -346,6 +353,24 @@ public final class RecentGraph
         queue.addInt(position);
         take(POSITION_BYTES + KEY_BYTES + ObjectSizes.sizeOfArray(key.array()));
         return true;
+    }
+
+    /** @return the vectors whose record is damaged */
+    synchronized BitSet lost()
+    {
+        return (BitSet) lost.clone();
+    }
+
+    synchronized boolean isLost(int position)
+    {
+        return lost.get(position);
+    }
+
+    /** The id can come again, with another position. */
+    private synchronized void lose(int position)
+    {
+        lost.set(position);
+        positions.remove(id(position));
     }
 
     /** @return the position of the vector with the id, -1 when it is not here */
@@ -397,15 +422,27 @@ public final class RecentGraph
     /**
      * Makes the position a part of the graph: now a node of its own. Nothing else turns a position into one. After a
      * failure it is in the queue again, and can be taken again.
+     *
+     * @return {@code false} when its record is damaged, and it is {@linkplain #lost lost}
      */
-    void insert(int position) throws IOException
+    boolean insert(int position) throws IOException
     {
-        boolean isInserted = false;
+        boolean isDone = false;
         try
         {
             if (vectorOnHeap(position) == null)
             {
-                VectorFloat<?> vector = vector(position);
+                VectorFloat<?> vector;
+                try
+                {
+                    vector = vector(position);
+                }
+                catch (CorruptVectorFileException e)
+                {
+                    lose(position);
+                    isDone = true;
+                    return false;
+                }
                 // stays after a failure: a neighbour can have an edge to the node, which a search then scores
                 chunk(position).vectors.set(index(position), vector);
                 take(vector.ramBytesUsed());
@@ -413,16 +450,17 @@ public final class RecentGraph
             // no search has to encode a candidate of the graph
             stored(position);
             take(builder.addGraphNode(position, vectorOnHeap(position)));
-            isInserted = true;
+            isDone = true;
+            return true;
         }
         finally
         {
-            if (!isInserted && graph.containsNode(position))
+            if (!isDone && graph.containsNode(position))
                 graph.removeNode(position);
             synchronized (this)
             {
                 inserting.remove(position);
-                if (!isInserted)
+                if (!isDone)
                     queue.addInt(position);
             }
         }
@@ -443,13 +481,15 @@ public final class RecentGraph
     /**
      * To be called once nothing is queued and nothing will be.
      *
-     * @param leftOut positions
+     * @param leftOut positions, those that are {@linkplain #lost lost} included
      * @return the graph without these nodes: this one when there are none, else a copy
      */
     ImmutableGraphIndex finished(BitSet leftOut) throws IOException
     {
         builder.cleanup();
-        if (leftOut.isEmpty())
+        BitSet removed = (BitSet) leftOut.clone();
+        removed.andNot(lost());
+        if (removed.isEmpty())
             return graph;
         OnHeapGraphIndex copy = OnHeapGraphIndex.load(new ByteBufferReader(saved()), dimension,
                                                       NEIGHBOUR_OVERFLOW, new VamanaDiversityProvider(scores, ALPHA),
@@ -457,7 +497,7 @@ public final class RecentGraph
         try (GraphIndexBuilder shrinking = new GraphIndexBuilder(scores, dimension, copy, CONSTRUCTION_BEAM,
                                                                  NEIGHBOUR_OVERFLOW, ALPHA, false, pool, pool))
         {
-            for (int position = leftOut.nextSetBit(0); position >= 0; position = leftOut.nextSetBit(position + 1))
+            for (int position = removed.nextSetBit(0); position >= 0; position = removed.nextSetBit(position + 1))
                 shrinking.markNodeDeleted(position);
             shrinking.cleanup();
             return shrinking.getGraph();

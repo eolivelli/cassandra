@@ -17,6 +17,7 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
+import java.util.Arrays;
 import java.util.zip.CRC32C;
 
 import io.github.jbellis.jvector.disk.ByteBufferReader;
@@ -61,6 +62,8 @@ public final class StoredVectors
     private final int dimension;
     private final boolean isQuantized;
     private final NVQuantization quantization;
+    /** A vector of length 1 with equal components. */
+    private final ByteBuffer placeholder;
 
     public StoredVectors(int dimension)
     {
@@ -68,12 +71,21 @@ public final class StoredVectors
         // the mean of the vectors would need a pass over them, and the same vector would not always have the same bytes
         this.quantization = NVQuantization.create(TYPES.createFloatVector(dimension), PARTS);
         this.isQuantized = quantization.compressedVectorSize() < dimension * Float.BYTES;
+        float[] equal = new float[dimension];
+        Arrays.fill(equal, (float) (1 / Math.sqrt(dimension)));
+        this.placeholder = encode(TYPES.createFloatVector(equal));
     }
 
     /** @return the bytes of each vector */
     public int bytes()
     {
         return isQuantized ? quantization.compressedVectorSize() : dimension * Float.BYTES;
+    }
+
+    /** @return the bytes that stand for a damaged vector: a score against them is a number, which says nothing */
+    ByteBuffer likeNoOther()
+    {
+        return placeholder.duplicate();
     }
 
     /** @return whether the encoding loses something */

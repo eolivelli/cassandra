@@ -21,7 +21,8 @@ import javax.annotation.Nullable;
 import org.apache.cassandra.index.json.engine.Bytes;
 
 /**
- * What the documents say of the vectors whose ids they name.
+ * What the documents say of the vectors whose ids they name. They are read after the last write that can name a vector of
+ * the segment, one that waits in a {@link VectorStore.Writer} included: a vector without a name is absent for good.
  */
 public interface VectorNames
 {

@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.file.Path;
 import java.util.BitSet;
 import java.util.Objects;
+import java.util.function.IntPredicate;
 
 /**
  * The vectors of a segment that share a graph node. All numbers are big endian and have four bytes:
@@ -157,6 +158,31 @@ public final class SharedNodes
     public int listOfNode(int node)
     {
         return find(NODES_START, lists, node);
+    }
+
+    /** @return a vector with the same bytes as that of the node of the list, -1 when all of these are damaged */
+    int equalToNode(int list, IntPredicate isDamaged)
+    {
+        int node = node(list);
+        boolean isRunOfNode = false;
+        int other = -1;
+        for (int entry = start(list); entry < end(list); entry++)
+        {
+            if (startsRun(entry))
+            {
+                if (isRunOfNode)
+                    return -1;
+                other = -1;
+            }
+            int ordinal = ordinal(entry);
+            if (ordinal == node)
+                isRunOfNode = true;
+            else if (other < 0 && !isDamaged.test(ordinal))
+                other = ordinal;
+            if (isRunOfNode && other >= 0)
+                return other;
+        }
+        return -1;
     }
 
     /** @return the node of a vector without one of its own, the ordinal itself for every other vector */

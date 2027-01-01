@@ -140,12 +140,11 @@ public class VectorLogTest
         source.keys[7] = Bytes.wrap(new byte[SegmentKeys.MAX_KEY_BYTES]);
         VectorLog log = create();
         assertThat(log.length()).isEqualTo(VectorFileHeader.BYTES);
-        VectorLog.Reader reader = log.newReader();
         for (int i = 0; i < 30; i++)
         {
             long position = log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
             // before the sync
-            assertThat(reader.vector(position)).isEqualTo(source.vectors[i]);
+            assertThat(log.read(position).vector).isEqualTo(source.vectors[i]);
         }
         log.sync();
         assertThat(log.length()).isEqualTo(Files.size(path));
@@ -757,7 +756,7 @@ public class VectorLogTest
     {
         VectorLog log = open();
         assertThat(log.state()).isEqualTo(FileState.LOST);
-        assertThatThrownBy(log::newReader).isInstanceOf(IllegalStateException.class).hasMessageContaining("is LOST");
+        assertThatThrownBy(() -> log.read(100)).isInstanceOf(IllegalStateException.class).hasMessageContaining("is LOST");
         log.release();
     }
 }

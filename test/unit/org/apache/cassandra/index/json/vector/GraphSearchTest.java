@@ -591,6 +591,6 @@ public class GraphSearchTest
 
     private static RecordReader reader(GraphFile file, RecordLayout layout, int kept)
     {
-        return new RecordReader(file.file, layout, new StoredVectors(file.graph.getDimension()).bytes(), file.graph.getDegree(0), kept, OrdinalSet.EMPTY, new AtomicLong());
+        return new RecordReader(file.file, layout, new StoredVectors(file.graph.getDimension()), file.graph.getDegree(0), kept, GraphFile.ALL_INTACT, new AtomicLong());
     }
 }

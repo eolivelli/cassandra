@@ -47,6 +47,7 @@ import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.vector.LiveChange.DeletedRange;
 import org.apache.cassandra.index.json.vector.VectorView.Parts;
 import org.apache.cassandra.utils.JVMStabilityInspector;
+import org.apache.cassandra.utils.NoSpamLogger;
 
 import static org.apache.cassandra.utils.Clock.Global.nanoTime;
 
@@ -70,6 +71,7 @@ public final class VectorStore implements Closeable
 
     /** How many ids a store sets aside at most: 16 MB. */
     private static final int MAX_IDS_SET_ASIDE = 1 << 20;
+    private static final NoSpamLogger noSpamLogger = NoSpamLogger.getLogger(logger, 1, TimeUnit.MINUTES);
     private static final long MAX_LOOK_NANOS = TimeUnit.SECONDS.toNanos(2);
 
     /** What bounds the recent graphs of a store. */
@@ -268,6 +270,7 @@ public final class VectorStore implements Closeable
     private volatile boolean isLogFailed;
     private final LongAdder freezes = new LongAdder();
     private final LongAdder freezeNanos = new LongAdder();
+    private final LongAdder lostVectors = new LongAdder();
     @VisibleForTesting
     volatile Hook hook = point -> {};
 
@@ -704,6 +707,15 @@ public final class VectorStore implements Closeable
     public long freezeNanos()
     {
         return freezeNanos.sum();
+    }
+
+    /**
+     * @return the vectors that were lost since the store is open, as their record in a log was damaged before they came to
+     * a graph. The store does not have their ids any more, and takes them again
+     */
+    public long lostVectors()
+    {
+        return lostVectors.sum();
     }
 
     /**
@@ -1166,9 +1178,7 @@ public final class VectorStore implements Closeable
             }
             catch (Throwable t)
             {
-                logger.error("The segment {} cannot be published yet", segment.number(), t);
-                JVMStabilityInspector.inspectThrowable(t);
-                builds.signal();
+                publishLater(segment, t);
             }
         }
     }
@@ -1177,33 +1187,81 @@ public final class VectorStore implements Closeable
      * Puts a segment in the place of the one that it was made from: with new codes, with new tokens and keys, or without
      * vectors that are damaged. Every vector keeps its bit, but those that are absent from now on.
      *
-     * @param segment its reference is taken over, unless this fails
+     * @param segment its reference is taken over, unless this fails. It is, and this does not fail, when only the
+     * publication does: then the segment is in the store, and is published later
+     * @return the ids of the vectors that were live and are absent now, to be added again at once. When the publication
+     * fails, those of all the vectors that are absent from now on, as any of them can be live by then
      */
-    public void replaceSegment(VectorSegment segment) throws IOException
+    public long[] replaceSegment(VectorSegment segment) throws IOException
     {
         synchronized (changing)
         {
             checkOpen();
             publishAgain();
+            LongArrayList absent = new LongArrayList();
+            for (VectorSegment replaced : current.parts.segments)
+            {
+                if (replaced.number() == segment.number())
+                    segment.forEachAbsent(ordinal -> {
+                        if (!replaced.isAbsent(ordinal))
+                            absent.addLong(replaced.ids().get(ordinal));
+                    });
+            }
             files.change().remove(segment.number()).add(segment).commit();
-            publishFiles(new FilesChange(last -> withReplaced(last, files.acquire(), segment), null, false));
+            LongArrayList cleared = new LongArrayList();
+            try
+            {
+                publishFiles(new FilesChange(last -> withReplaced(last, files.acquire(), segment, cleared), null, false));
+                return cleared.toLongArray();
+            }
+            catch (Throwable t)
+            {
+                publishLater(segment, t);
+                return absent.toLongArray();
+            }
         }
     }
 
-    private static VectorView withReplaced(VectorView last, FileSet files, VectorSegment segment)
+    private void publishLater(VectorSegment segment, Throwable failure)
+    {
+        logger.error("The segment {} cannot be published yet", segment.number(), failure);
+        JVMStabilityInspector.inspectThrowable(failure);
+        builds.signal();
+    }
+
+    /** @param cleared gets the ids of the vectors that are not live any more */
+    private static VectorView withReplaced(VectorView last, FileSet files, VectorSegment segment, LongArrayList cleared)
     {
         List<VectorSegment> segments = new ArrayList<>(last.parts.segments);
         LiveBits[] live = last.copyOfLive();
+        // also after a try that failed
+        cleared.clear();
         for (int i = 0; i < segments.size(); i++)
         {
             if (segments.get(i).number() != segment.number())
                 continue;
             segments.set(i, segment);
-            LiveBits.Change change = live[i].change();
-            segment.forEachAbsent(change::clear);
+            LiveBits before = live[i];
+            LiveBits.Change change = before.change();
+            segment.forEachAbsent(ordinal -> {
+                change.clear(ordinal);
+                if (before.get(ordinal))
+                    cleared.addLong(segment.ids().get(ordinal));
+            });
             live[i] = change.done();
         }
-        return new VectorView(files, new Parts(segments, last.parts.recents), live);
+        Parts parts = new Parts(segments, last.parts.recents);
+        // one that was added again already is live where it is now
+        cleared.removeIfLong(id -> {
+            long place = parts.find(id);
+            if (place < 0)
+                return false;
+            LiveBits.Change change = live[Parts.part(place)].change();
+            change.set(Parts.position(place));
+            live[Parts.part(place)] = change.done();
+            return true;
+        });
+        return new VectorView(files, parts, live);
     }
 
     private static VectorView withSegment(VectorView last, FileSet files, VectorSegment segment, LiveBits bits)
@@ -1269,7 +1327,12 @@ public final class VectorStore implements Closeable
     {
         try
         {
-            insertion.graph.insert(insertion.position);
+            if (!insertion.graph.insert(insertion.position))
+            {
+                lostVectors.increment();
+                noSpamLogger.error("The record of a vector in {} is damaged, and the vector is lost: {} since the start",
+                                   insertion.graph.log().path(), lostVectors.sum());
+            }
             countQueued(-1);
         }
         finally
@@ -1434,7 +1497,8 @@ public final class VectorStore implements Closeable
             isEveryVectorKept = !withoutBits.isEmpty();
         }
         LiveBits before = liveOf(graph);
-        BitSet leftOut = new BitSet();
+        BitSet lost = graph.lost();
+        BitSet leftOut = (BitSet) lost.clone();
         for (int position = 0; position < graph.size(); position++)
         {
             long id = graph.id(position);
@@ -1458,7 +1522,7 @@ public final class VectorStore implements Closeable
                 checkNotStopped();
                 IntArrayList back = new IntArrayList();
                 liveOf(graph).forEach(position -> {
-                    if (leftOut.get(position))
+                    if (leftOut.get(position) && !lost.get(position))
                         back.addInt(position);
                 });
                 RecentGraph later = appendAgain(graph, back);

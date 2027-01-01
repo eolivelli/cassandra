@@ -80,9 +80,9 @@ final class SegmentEntry
     final FileSum codes;
     @Nullable
     final FileSum sharedNodes;
-    /** The vectors whose stored bytes are damaged. */
+    /** The vectors whose stored bytes are damaged, or those of a node that they share. */
     final OrdinalSet damaged;
-    /** The vectors that no document named when the tokens and the keys were made again: they have none. */
+    /** The vectors that no document named at one of the times when the tokens and the keys were made again. */
     final OrdinalSet unnamed;
 
     SegmentEntry(long number, int vectors, int nodes, boolean areUnitLength, CodePlacement codePlacement, long codebook,

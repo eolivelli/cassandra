@@ -716,11 +716,88 @@ public class VectorSegmentTest
         segment.release();
 
         VectorSegment encoded = open(entry, null);
-        assertThatThrownBy(() -> SegmentWriter.withCodes(directory(NVQ_DIMENSION), encoded, codebook, nextNumber++))
-        .isInstanceOf(CorruptVectorFileException.class);
+        if (ordinal == firstNode(encoded))
+        {
+            assertThatThrownBy(() -> SegmentWriter.withCodes(directory(NVQ_DIMENSION), encoded, codebook, nextNumber++))
+            .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("has to be built again");
+        }
+        else
+        {
+            VectorSegment withCodes = SegmentWriter.withCodes(directory(NVQ_DIMENSION), encoded, codebook, nextNumber++);
+            assertThat(withCodes.entry.damaged).isEqualTo(OrdinalSet.of(ordinal));
+            withCodes.release();
+        }
         assertThat(encoded.newlyDamaged()).isEqualTo(OrdinalSet.of(ordinal));
         encoded.release();
         assertThat(files()).containsExactlyInAnyOrderElementsOf(before);
+    }
+
+    private static int firstNode(VectorSegment segment) throws IOException
+    {
+        try (OnDiskGraphIndex.View view = segment.graph().getView())
+        {
+            return view.entryNode().node;
+        }
+    }
+
+    /** The disk changes the second copy of the ids, and it cannot be repaired. */
+    @Test
+    public void testBothCopiesOfTheIdsAreReadBack() throws IOException
+    {
+        Source source = source(20, NVQ_DIMENSION, FIRST_ID);
+        long number = nextNumber++;
+        Path copy = directory(NVQ_DIMENSION).copies(Kind.IDS, number).get(1);
+        Path inTheWay = StoreDirectory.temporary(copy);
+        VectorSource damaging = new VectorSource()
+        {
+            @Override
+            public int size()
+            {
+                return source.size();
+            }
+
+            @Override
+            public long id(int ordinal)
+            {
+                return source.id(ordinal);
+            }
+
+            @Override
+            public long token(int ordinal)
+            {
+                return source.token(ordinal);
+            }
+
+            @Override
+            public Bytes key(int ordinal)
+            {
+                return source.key(ordinal);
+            }
+
+            @Override
+            public ByteBuffer stored(int ordinal)
+            {
+                return source.stored(ordinal);
+            }
+
+            @Override
+            public boolean areUnitLength()
+            {
+                return source.areUnitLength();
+            }
+
+            @Override
+            public void finish() throws IOException
+            {
+                FileDamage.flip(copy, 50, 1);
+                Files.createDirectories(inTheWay.resolve("file"));
+            }
+        };
+        assertThatThrownBy(() -> new SegmentWriter(directory(NVQ_DIMENSION), number, damaging, graph(source)).write())
+        .isInstanceOf(IOException.class).hasMessageContaining("is not what was written");
+        Files.delete(inTheWay.resolve("file"));
+        Files.delete(inTheWay);
+        assertThat(files()).isEmpty();
     }
 
     @Test

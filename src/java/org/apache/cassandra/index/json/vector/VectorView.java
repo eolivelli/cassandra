@@ -262,7 +262,12 @@ public final class VectorView
         for (SegmentView segment : segments)
             segment.live.forEach(ordinal -> ids.accept(segment.segment.ids().get(ordinal)));
         for (RecentView recent : recents)
-            recent.live.forEach(position -> ids.accept(recent.graph.id(position)));
+        {
+            recent.live.forEach(position -> {
+                if (!recent.graph.isLost(position))
+                    ids.accept(recent.graph.id(position));
+            });
+        }
     }
 
     public long liveVectors()

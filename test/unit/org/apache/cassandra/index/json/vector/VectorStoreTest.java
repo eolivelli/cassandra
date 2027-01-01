@@ -16,6 +16,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -164,10 +165,15 @@ public class VectorStoreTest
 
     private void setLive(long... live) throws IOException
     {
+        change(setting(live));
+    }
+
+    private static LiveChange setting(long... live)
+    {
         LiveChange change = new LiveChange();
         for (long id : live)
             change.set(id);
-        change(change);
+        return change;
     }
 
     private Set<Long> live()
@@ -1227,5 +1233,122 @@ public class VectorStoreTest
             reopen(1000, 30, VectorStore.HeldVectors.ALL);
             setLive(added);
         }
+    }
+
+    /** What a repair makes absent is told, also when only its publication fails, and can be added again at once. */
+    @Test
+    public void testARepairTellsWhatIsNotLiveAnyMore() throws IOException
+    {
+        for (boolean isPublicationFailed : new boolean[]{ false, true })
+        {
+            if (store != null)
+                after();
+            open(HEAP, 1000, 30, VectorStore.HeldVectors.ALL);
+            long[] added = add(40);
+            // the fourth one is not live before
+            setLive(Arrays.stream(added).filter(id -> id != added[3]).toArray());
+            steps.runAll();
+            VectorView view = store.acquire();
+            VectorSegment segment = view.segments().get(0).segment();
+            view.release();
+            VectorSegment named = store.files().newNames(segment, id -> id == added[3] || id == added[5] || id == added[6]
+                                                                        ? null : new VectorNames.Name(id, key(id)));
+            if (isPublicationFailed)
+                once(VectorStore.Point.FILES_CHANGED, point -> {
+                    throw new IOException("test");
+                });
+            long[] absent = store.replaceSegment(named);
+            if (isPublicationFailed)
+                assertThat(absent).containsExactlyInAnyOrder(added[3], added[5], added[6]);
+            else
+                assertThat(absent).containsExactlyInAnyOrder(added[5], added[6]);
+            // the store has the segment, which the next one is made from
+            VectorFloat<?> again = vector();
+            store.add(added[5], added[5], key(added[5]), again);
+            refresh(new LiveChange().set(added[5]));
+            steps.runAll();
+            assertThat(live()).hasSize(38).contains(added[5]).doesNotContain(added[3], added[6]);
+            view = store.acquire();
+            assertThat(VectorTester.live(view).get(added[5]).stored).isEqualTo(VectorTester.stored(again));
+            view.release();
+        }
+    }
+
+    /** One byte of a record changes before the vector comes to the graph: no segment gets it, and the others go on. */
+    @Test
+    public void testADamagedRecordIsLost() throws IOException
+    {
+        open(HEAP, 1000, 30, VectorStore.HeldVectors.ALL);
+        long[] added = add(40);
+        setLive(added);
+        VectorView view = store.acquire();
+        VectorLog log = view.recents().get(0).graph().log();
+        List<Long> records = new ArrayList<>();
+        log.scan(log.length(), (record, position) -> records.add(position));
+        FileDamage.flip(log.path(), records.get(5) + 7, 1);
+        view.release();
+        steps.runAll();
+        assertThat(store.hasFailed()).isFalse();
+        assertThat(store.lostVectors()).isEqualTo(1);
+        assertThat(VectorTester.segments(store)).isEqualTo(1);
+        assertThat(live()).hasSize(39).doesNotContain(added[5]);
+        assertThat(store.isNamedVectorHere(added[5])).isFalse();
+
+        store.add(added[5], added[5], key(added[5]), vector());
+        setLive(added);
+        steps.runAll();
+        assertThat(live()).hasSize(40);
+    }
+
+    /** The bytes of a vector that is live again are those of its first encoding, and its length is known. */
+    @Test
+    public void testVectorsThatAreLiveAgainKeepTheirBytes() throws IOException
+    {
+        open(HEAP, 1000, 30, NONE_HELD);
+        long[] added = new long[40];
+        List<VectorFloat<?>> vectors = new ArrayList<>();
+        for (int i = 0; i < 40; i++)
+        {
+            added[i] = ids.next();
+            vectors.add(vector());
+            if (i == 3)
+                vectors.get(i).set(0, 9);
+            store.add(added[i], added[i], key(added[i]), vectors.get(i));
+        }
+        setLive(Arrays.copyOfRange(added, 20, 40));
+        once(VectorStore.Point.SEGMENT_WRITTEN, point -> refresh(setting(Arrays.copyOf(added, 20))));
+        steps.runAll();
+        assertThat(VectorTester.segments(store)).isEqualTo(1);
+        long[] later = add(30);
+        refresh(setting(later));
+        steps.runAll();
+        VectorView view = store.acquire();
+        assertThat(view.segments()).hasSize(2);
+        assertThat(view.segments().get(0).segment().areUnitLength()).isTrue();
+        VectorSegment second = view.segments().get(1).segment();
+        assertThat(second.areUnitLength()).isFalse();
+        for (int i = 0; i < 20; i++)
+        {
+            ByteBuffer expected = VectorTester.stored(vectors.get(i));
+            int ordinal = second.find(added[i]);
+            assertThat(second.newVectorReader().read(ordinal)).isEqualTo(expected);
+            assertThat(second.ids().checksum(ordinal)).isEqualTo(StoredVectors.checksum(expected));
+        }
+        view.release();
+    }
+
+    @Test
+    public void testTheLengthOfANewVectorIsKept() throws IOException
+    {
+        open(HEAP, 1000, 30, VectorStore.HeldVectors.ALL);
+        add(30);
+        long id = ids.next();
+        VectorFloat<?> vector = vector();
+        vector.set(0, 9);
+        store.add(id, id, key(id), vector);
+        steps.runAll();
+        VectorView view = store.acquire();
+        assertThat(view.segments().get(0).segment().areUnitLength()).isFalse();
+        view.release();
     }
 }

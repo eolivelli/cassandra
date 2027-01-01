@@ -168,7 +168,7 @@ public final class SegmentWriter
                 throw ((UncheckedIOException) e).getCause();
             throw e;
         }
-        return openWritten(directory, entry, codebook, null, segment -> {
+        return openWritten(directory, entry, codebook, null, null, segment -> {
             if (segment.verify() != FileState.READY || segment.hasNewDamage() || !segment.areIdsTwice())
                 throw new IOException("Segment " + number + " of " + directory.path + " is not what was written",
                                       segment.failure());
@@ -182,13 +182,16 @@ public final class SegmentWriter
     }
 
     private static VectorSegment openWritten(StoreDirectory directory, SegmentEntry entry, @Nullable Codebook codebook,
-                                             @Nullable List<Path> ownPaths, Check check) throws IOException
+                                             @Nullable List<Path> ownPaths, @Nullable VectorSegment replaced, Check check)
+    throws IOException
     {
         directory.checkUsable();
         VectorSegment segment = VectorSegment.open(directory, entry, codebook, SharedFiles.Listing.NEW, ownPaths);
         try
         {
             check.check(segment);
+            if (replaced != null)
+                segment.shareMappings(replaced);
             segment.loadInMemory();
             directory.checkUsable();
             return segment;
@@ -202,6 +205,7 @@ public final class SegmentWriter
 
     /**
      * Encodes the stored vectors of a segment with a codebook, into a new file. Everything else stays that of the segment.
+     * The vectors that are found damaged are listed in the new entry, and have a code of zeros.
      *
      * @param codesNumber that of the new file
      * @return the segment with the new codes, which replaces the other one in a change
@@ -224,22 +228,28 @@ public final class SegmentWriter
         return withNewFiles(directory, files -> {
             FileSum codes = files.write(Kind.CODES, codesNumber, out -> {
                 for (int i = 0; i < segment.size(); i++)
-                    TYPES.writeByteSequence(out, segment.entry.damaged.contains(i) ? noCode
-                                                                                   : codebook.encode(vectors.read(i)));
+                {
+                    ByteBuffer stored = vectors.readForWalks(i);
+                    TYPES.writeByteSequence(out, stored == null ? noCode : codebook.encode(stored));
+                }
             });
-            return segment.entry.withCodes(codebook.number(), codesNumber, codes);
+            if (segment.damagedParts().contains(VectorSegment.Part.GRAPH))
+                throw new CorruptVectorFileException("Segment " + segment.number() + " of " + directory.path
+                                                     + " has to be built again", segment.failure());
+            return segment.entryWithNewDamage().withCodes(codebook.number(), codesNumber, codes);
         }, codebook, segment);
     }
 
     /**
      * Writes the tokens and the keys of a segment again, as the documents say. The vectors that no document names get
-     * none.
+     * none, and those that had none before stay without: their ids can be somewhere else by now.
      *
      * @param namesNumber that of the new files
+     * @param maxUnnamed the vectors without a name that the segment can have
      * @return the segment with the new files, which replaces the other one in a change
      */
-    static VectorSegment withNames(StoreDirectory directory, VectorSegment segment, VectorNames names, long namesNumber)
-    throws IOException
+    static VectorSegment withNames(StoreDirectory directory, VectorSegment segment, VectorNames names, long namesNumber,
+                                   int maxUnnamed) throws IOException
     {
         SegmentIds ids = segment.ids();
         Int2IntHashMap inRuns = new Int2IntHashMap(-1);
@@ -251,8 +261,11 @@ public final class SegmentWriter
                 for (int i = 0; i < ids.size(); i++)
                 {
                     VectorNames.Name name = names.find(ids.get(i));
-                    if (name == null)
+                    if (name == null || segment.entry.unnamed.contains(i))
                         unnamed.addInt(i);
+                    if (unnamed.size() > maxUnnamed)
+                        throw new TooManyUnnamedVectorsException("Segment " + segment.number() + " of " + directory.path
+                                                                 + " has more than " + maxUnnamed + " vectors without a name");
                     out.writeLong(nameOf(i, name, ids, names, inRuns).token);
                 }
             });
@@ -309,7 +322,7 @@ public final class SegmentWriter
     /** @return the segment without the vectors that were found damaged since its entry was made */
     static VectorSegment withoutDamaged(StoreDirectory directory, VectorSegment segment) throws IOException
     {
-        return openWritten(directory, segment.entry.withDamaged(segment.newlyDamaged()), segment.codebook(), List.of(),
+        return openWritten(directory, segment.entryWithNewDamage(), segment.codebook(), List.of(), segment,
                            written -> written.inheritDamage(segment, null));
     }
 
@@ -345,7 +358,7 @@ public final class SegmentWriter
             directory.deleteNew(created);
             throw e;
         }
-        return openWritten(directory, entry, codebook, created, written -> {
+        return openWritten(directory, entry, codebook, created, segment, written -> {
             for (Map.Entry<Kind, FileSum> file : sums.entrySet())
                 written.check(file.getKey(), file.getValue());
             written.inheritDamage(segment, sums.containsKey(Kind.CODES) ? VectorSegment.Part.CODES : VectorSegment.Part.NAMES);

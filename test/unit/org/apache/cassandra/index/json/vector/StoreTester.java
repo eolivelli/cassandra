@@ -201,14 +201,11 @@ final class StoreTester
         });
         assertThat(positions).hasSize(count);
         assertThat(replay.records).isEqualTo(count);
-        VectorLog.Reader reader = log.newReader();
         for (int i = 0; i < count; i++)
         {
-            if (log.kind() == VectorLog.Kind.RECENT)
-                assertThat(reader.vector(positions.get(i))).isEqualTo(source.vectors[i]);
-            else
-                assertThat(reader.stored(positions.get(i))).isEqualTo(source.stored(i));
-            assertIs(log.read(positions.get(i)), source, i);
+            VectorLog.Record read = log.read(positions.get(i));
+            assertThat(read.stored == null).isEqualTo(log.kind() == VectorLog.Kind.RECENT);
+            assertIs(read, source, i);
         }
         return replay;
     }

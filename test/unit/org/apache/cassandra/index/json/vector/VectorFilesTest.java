@@ -24,12 +24,14 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
+import java.util.stream.IntStream;
 import java.util.zip.CRC32C;
 
 import org.junit.Before;
@@ -446,6 +448,15 @@ public class VectorFilesTest
         assertThat(set.with(OrdinalSet.EMPTY)).isEqualTo(set);
         assertThat(set.containsAll(OrdinalSet.of(200, 0))).isTrue();
         assertThat(set.containsAll(OrdinalSet.of(200, 1))).isFalse();
+        Random random = new Random(1);
+        for (int round = 0; round < 500; round++)
+        {
+            int[] first = random.ints(random.nextInt(6), 0, 8).toArray();
+            int[] second = random.ints(random.nextInt(6), 0, 8).toArray();
+            OrdinalSet all = OrdinalSet.of(IntStream.concat(Arrays.stream(first), Arrays.stream(second)).toArray());
+            assertThat(OrdinalSet.of(first).with(OrdinalSet.of(second))).isEqualTo(all);
+            assertThat(OrdinalSet.of(first).containsAll(OrdinalSet.of(second))).isEqualTo(all.equals(OrdinalSet.of(first)));
+        }
         for (OrdinalSet written : List.of(set, OrdinalSet.EMPTY, OrdinalSet.of(0)))
         {
             try (DataOutputBuffer out = new DataOutputBuffer())

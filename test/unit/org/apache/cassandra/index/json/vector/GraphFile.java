@@ -61,6 +61,8 @@ import static org.apache.cassandra.index.json.vector.VectorData.TYPES;
 final class GraphFile implements AutoCloseable
 {
     static final int PAGE_BYTES = 4096;
+    /** Nobody compares the checksums of these files. */
+    static final RecordReader.Vectors ALL_INTACT = (ordinal, stored) -> true;
 
     final OnDiskGraphIndex graph;
     final ReadFile file;
@@ -157,7 +159,7 @@ final class GraphFile implements AutoCloseable
 
         DirectReader(int kept)
         {
-            super(file, layout, new StoredVectors(graph.getDimension()).bytes(), graph.getDegree(0), kept, OrdinalSet.EMPTY, new AtomicLong());
+            super(file, layout, new StoredVectors(graph.getDimension()), graph.getDegree(0), kept, ALL_INTACT, new AtomicLong());
             // a record can begin at the end of a page
             pages = ByteBuffer.allocateDirect((layout.recordBytes / PAGE_BYTES + 3) * PAGE_BYTES).alignedSlice(PAGE_BYTES);
         }
@@ -198,8 +200,8 @@ final class GraphFile implements AutoCloseable
         Searcher(int beam, LongSupplier clock, GraphSearcher pooled)
         {
             int kept = beam + beam / 4;
-            reader = uncached == null ? new RecordReader(file, layout, new StoredVectors(graph.getDimension()).bytes(), graph.getDegree(0), kept,
-                                                         OrdinalSet.EMPTY, new AtomicLong())
+            reader = uncached == null ? new RecordReader(file, layout, new StoredVectors(graph.getDimension()), graph.getDegree(0), kept,
+                                                         ALL_INTACT, new AtomicLong())
                                       : new DirectReader(kept);
             graphView = graph.new View(reader);
             view = new BoundedView(graphView, clock);

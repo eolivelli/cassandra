@@ -16,6 +16,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -32,15 +33,21 @@ import org.junit.Rule;
 import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
+import io.github.jbellis.jvector.graph.GraphSearcher;
+import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
+import io.github.jbellis.jvector.graph.similarity.DefaultSearchScoreProvider;
 import io.github.jbellis.jvector.quantization.PQVectors;
+import io.github.jbellis.jvector.util.Bits;
 import io.github.jbellis.jvector.vector.types.ByteSequence;
+import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.fault.FileDamage;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 import org.apache.cassandra.index.json.vector.VectorSegment.Part;
+import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.NVQ_DIMENSION;
 import static org.apache.cassandra.index.json.vector.StoreTester.SMALL_DIMENSION;
@@ -182,16 +189,14 @@ public class VectorRepairTest
         names.removeIf(name -> name.startsWith("manifest"));
         assertThat(names()).containsAll(names).hasSize(names.size() + 2);
 
-        // one more, and new codes for the others, with the same graph
+        // two more: new codes for the others find both, with the same graph
         int more = first == 50 ? 51 : 50;
-        damage(segment, more);
-        VectorSegment old = segment;
-        assertThatThrownBy(() -> store.newCodes(old, old.codebook())).isInstanceOf(CorruptVectorFileException.class);
-        assertThat(segment.newlyDamaged()).isEqualTo(OrdinalSet.of(more));
+        int last = first == 250 ? 251 : 250;
+        damage(segment, more, last);
         byte[] graph = Files.readAllBytes(file(Kind.GRAPH, segment.number()));
-        segment = commit(store.withoutDamaged(segment));
         segment = commit(store.newCodes(segment, segment.codebook()));
-        assertOnlyAbsent(segment, bad[0], bad[1], bad[2], more);
+        assertThat(segment.hasNewDamage()).isFalse();
+        assertOnlyAbsent(segment, bad[0], bad[1], bad[2], more, last);
         assertThat(Files.readAllBytes(file(Kind.GRAPH, segment.number()))).isEqualTo(graph);
         byte[] code = new byte[segment.codebook().codeBytes()];
         for (int i = 0; i < VECTORS; i++)
@@ -346,10 +351,10 @@ public class VectorRepairTest
             // files of their own, and those before are gone
             assertThat(names()).contains("tokens-" + segment.entry.namesNumber, "keys-" + segment.entry.namesNumber)
                                .doesNotContain("tokens-" + segment.number(), "keys-" + segment.number());
-            // all of them are found later
-            segment = commit(store.newNames(segment, names(OrdinalSet.EMPTY)));
-            assertOnlyAbsent(segment);
-            StoreTester.assertHolds(segment, source);
+            // their ids can be somewhere else by now: they do not come back when documents name them
+            segment = commit(store.newNames(segment, names(OrdinalSet.of(7))));
+            assertOnlyAbsent(segment, 0, 5, 7, VECTORS - 1);
+            assertThat(segment.keys().get(5)).isEqualTo(source.keys[5]);
             store.change().remove(segment.number()).remove(segment.codebook().number()).commit();
         }
     }
@@ -367,13 +372,15 @@ public class VectorRepairTest
         int[] nodes = new int[VECTORS - copies + 1];
         Arrays.setAll(nodes, i -> i + copies - 1);
         VectorSegment segment = commit(store.newSegment(source, graph(source, COSINE, nodes)).sharedNodes(lists).write());
+        OrdinalSet absent = OrdinalSet.EMPTY;
         for (OrdinalSet unnamed : List.of(OrdinalSet.of(0, 1, 4, 5, copies - 1), OrdinalSet.of(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11), OrdinalSet.of(0),
                                           OrdinalSet.of(3, 200)))
         {
             segment = commit(store.newNames(segment, names(unnamed)));
+            absent = absent.with(unnamed);
             for (int i = 0; i < VECTORS; i++)
             {
-                assertThat(segment.isAbsent(i)).isEqualTo(unnamed.contains(i));
+                assertThat(segment.isAbsent(i)).isEqualTo(absent.contains(i));
                 if (!unnamed.contains(i))
                     assertThat(segment.keys().get(i)).isEqualTo(source.keys[i]);
             }
@@ -414,6 +421,313 @@ public class VectorRepairTest
         assertThat(only().verify()).isEqualTo(FileState.LOST);
         reopen();
         assertThat(only().state()).isEqualTo(FileState.LOST);
+    }
+
+    /** Their vectors are intact: they get codes, and one of them can be the first node. */
+    @Test
+    public void testNewCodesAfterNewNames() throws IOException
+    {
+        VectorSegment segment = withCodes();
+        int[] unnamed = { firstNode(segment), 17, 40 };
+        for (Kind kind : List.of(Kind.TOKENS, Kind.CODES))
+            FileDamage.flip(file(kind, segment.number()), 70, 1);
+        assertThat(segment.verify()).isEqualTo(FileState.REBUILDABLE);
+        segment = commit(store.newNames(segment, names(OrdinalSet.of(unnamed))));
+        assertThat(segment.damagedParts()).containsExactly(Part.CODES);
+        StoredVectorReader vectors = segment.newVectorReader();
+        assertThatThrownBy(() -> vectors.read(17)).isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("is absent");
+        assertThat(segment.hasNewDamage()).isFalse();
+        segment = commit(store.newCodes(segment, segment.codebook()));
+        assertThat(segment.verify()).isEqualTo(FileState.READY);
+        assertThat(segment.hasNewDamage()).isFalse();
+        assertOnlyAbsent(segment, unnamed);
+        for (int i = 0; i < VECTORS; i++)
+            assertCode(segment, i, source.stored(i));
+    }
+
+    private static void assertCode(VectorSegment segment, int ordinal, ByteBuffer stored) throws IOException
+    {
+        byte[] code = new byte[segment.codebook().codeBytes()];
+        segment.codes().get(ordinal, code, 0);
+        ByteSequence<?> expected = segment.codebook().encode(stored);
+        for (int i = 0; i < code.length; i++)
+            assertThat(code[i]).isEqualTo(expected.get(i));
+    }
+
+    /** One with other names is committed first. */
+    @Test
+    public void testNamesMadeFromAnOlderSegment() throws IOException
+    {
+        VectorSegment segment = withCodes();
+        VectorSegment all = store.newNames(segment, names(OrdinalSet.EMPTY));
+        commit(store.newNames(segment, names(OrdinalSet.of(3))));
+        assertThatThrownBy(() -> store.change().remove(all.number()).add(all).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("was made from one that");
+        all.release();
+        assertOnlyAbsent(only(), 3);
+    }
+
+    @Test
+    public void testTooManyVectorsWithoutAName() throws IOException
+    {
+        VectorSegment segment = withCodes();
+        TreeSet<String> files = names();
+        VectorNames names = names(OrdinalSet.of(3, 50, 100));
+        assertThatThrownBy(() -> SegmentWriter.withNames(segment.directory, segment, names, 100, 2))
+        .isInstanceOf(TooManyUnnamedVectorsException.class).hasMessageContaining("more than 2 vectors");
+        assertThat(names()).isEqualTo(files);
+        SegmentWriter.withNames(segment.directory, segment, names, 100, 3).release();
+        assertThat(segment.state()).isEqualTo(FileState.READY);
+    }
+
+    /** @return the ordinals of the most similar vectors, as a walk over the stored vectors finds them */
+    private static List<Integer> walk(VectorSegment segment, VectorFloat<?> query, int limit) throws IOException
+    {
+        try (RecordReader reader = segment.newRecordReader(20);
+             OnDiskGraphIndex.View view = segment.graph().new View(reader);
+             GraphSearcher searcher = new GraphFile.ViewSearcher(view))
+        {
+            List<Integer> found = new ArrayList<>();
+            for (SearchResult.NodeScore node : searcher.search(new DefaultSearchScoreProvider(view.rerankerFor(query, COSINE)),
+                                                               limit, limit, 0, 0, Bits.ALL).getNodes())
+            {
+                assertThat(node.score).isBetween(0f, 1.001f);
+                ByteBuffer stored = reader.storedVector(node.node);
+                if (stored != null)
+                {
+                    assertThat(StoredVectors.checksum(stored)).isEqualTo(segment.ids().checksum(node.node));
+                    found.add(node.node);
+                }
+            }
+            return found;
+        }
+    }
+
+    /** In any field of it, before somebody lists it and after. */
+    @Test
+    public void testWalksGoOnOverADamagedVector() throws IOException
+    {
+        for (int field : new int[]{ 0, 4, 8, 12, 16, 20, 24, 28, 40 })
+        {
+            VectorSegment segment = commit(StoreTester.write(store, source));
+            int bad = firstNode(segment) == 30 ? 31 : 30;
+            assertThat(walk(segment, source.vectors[bad], VECTORS)).hasSize(VECTORS).startsWith(bad);
+            FileDamage.flip(file(Kind.GRAPH, segment.number()), segment.entry.layout.storedVector(bad) + field, 1);
+            for (boolean isListed : new boolean[]{ false, true })
+            {
+                if (isListed)
+                    segment = commit(store.withoutDamaged(segment));
+                for (int i = 0; i < 2; i++)
+                    assertThat(walk(segment, source.vectors[bad], VECTORS)).hasSize(VECTORS - 1).doesNotContain(bad);
+                assertThat(segment.newlyDamaged()).isEqualTo(isListed ? OrdinalSet.EMPTY : OrdinalSet.of(bad));
+                assertThat(segment.state()).isEqualTo(FileState.READY);
+            }
+            store.change().remove(segment.number()).commit();
+        }
+    }
+
+    /**
+     * @param equal how many vectors from the first one on are the same
+     * @param others how many more share the node, each with other bytes; the last one has it
+     */
+    private VectorSegment shared(int equal, int others) throws IOException
+    {
+        StoreTester.makeCopies(source, equal);
+        for (int i = 0; i < equal; i++)
+            source.tokens[i] = i;
+        int all = equal + others;
+        SharedNodeLists lists = new SharedNodeLists();
+        lists.startList(all - 1);
+        for (int i = 0; i < all; i++)
+            lists.add(i, i == 0 || i >= equal);
+        int[] nodes = new int[source.size() - all + 1];
+        // the shared one comes last, for the walks to begin somewhere else
+        Arrays.setAll(nodes, i -> i == nodes.length - 1 ? all - 1 : i + all);
+        return commit(store.newSegment(source, graph(source, COSINE, nodes)).sharedNodes(lists).write());
+    }
+
+    /** An equal vector takes the place of a damaged one that is the node of others. */
+    @Test
+    public void testDamagedNodeWithAnEqualVector() throws IOException
+    {
+        VectorSegment segment = shared(12, 0);
+        int node = 11;
+        assertThat(firstNode(segment)).isNotEqualTo(node);
+        // the first one that would do is damaged too
+        damage(segment, node, 0);
+        for (boolean isListed : new boolean[]{ false, true })
+        {
+            if (isListed)
+                segment = commit(store.withoutDamaged(segment));
+            assertThat(walk(segment, source.vectors[3], VECTORS - 11)).hasSize(VECTORS - 11).startsWith(node);
+            assertThat(isListed ? segment.entry.damaged : segment.newlyDamaged()).isEqualTo(OrdinalSet.of(0, node));
+            assertThat(segment.state()).isEqualTo(FileState.READY);
+        }
+        assertOnlyAbsent(segment, 0, node);
+        // the code of the node is that of the others
+        Codebook codebook = store.newCodebook(quantization(source, false), 1, VECTORS);
+        VectorSegment withCodes = store.newCodes(segment, codebook);
+        store.change().add(codebook).remove(segment.number()).add(withCodes).commit();
+        assertCode(only(), node, source.stored(3));
+    }
+
+    /** Then no walk finds the others, intact as they are: they are absent too, to be added again. */
+    @Test
+    public void testDamagedNodeWithoutAnEqualVector() throws IOException
+    {
+        VectorSegment segment = shared(11, 1);
+        assertThat(firstNode(segment)).isGreaterThan(11);
+        damage(segment, 11);
+        assertThat(walk(segment, source.vectors[3], VECTORS)).hasSize(VECTORS - 12).doesNotContain(11);
+        segment = commit(store.withoutDamaged(segment));
+        for (boolean isReopened : new boolean[]{ false, true })
+        {
+            if (isReopened)
+            {
+                reopen();
+                segment = only();
+            }
+            assertThat(segment.verify()).isEqualTo(FileState.READY);
+            assertThat(segment.hasNewDamage()).isFalse();
+            assertOnlyAbsent(segment, 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11);
+        }
+    }
+
+    /** As the last equal vector of a damaged node is damaged later. */
+    @Test
+    public void testEqualVectorsAreDamagedOneAfterTheOther() throws IOException
+    {
+        VectorSegment segment = shared(2, 1);
+        store.change().remove(segment.number()).commit();
+        // the node is one of the two equal ones
+        SharedNodeLists lists = new SharedNodeLists();
+        lists.startList(0);
+        lists.add(0, true);
+        lists.add(1, false);
+        lists.add(2, true);
+        int[] nodes = new int[VECTORS - 2];
+        Arrays.setAll(nodes, i -> i == 0 ? 0 : i + 2);
+        segment = commit(store.newSegment(source, graph(source, COSINE, nodes)).sharedNodes(lists).write());
+        assertThat(firstNode(segment)).isNotZero();
+        damage(segment, 0);
+        segment.verify();
+        segment = commit(store.withoutDamaged(segment));
+        assertOnlyAbsent(segment, 0);
+        damage(segment, 1);
+        segment.verify();
+        segment = commit(store.withoutDamaged(segment));
+        assertOnlyAbsent(segment, 0, 1, 2);
+        assertThat(segment.state()).isEqualTo(FileState.READY);
+    }
+
+    @Test
+    public void testDamagedNodeOfTooManyVectors() throws IOException
+    {
+        store.close();
+        int others = VectorSegment.MAX_DAMAGED_VECTORS;
+        source = source(others + 300, SMALL_DIMENSION, 1);
+        stores = folder.newFolder().toPath().toRealPath();
+        store = VectorStoreFiles.create(stores, options(SMALL_DIMENSION), 1);
+        VectorSegment segment = shared(others, 1);
+        assertThat(firstNode(segment)).isNotEqualTo(others);
+        damage(segment, others);
+        segment.verify();
+        segment = commit(store.withoutDamaged(segment));
+        for (boolean isReopened : new boolean[]{ false, true })
+        {
+            if (isReopened)
+            {
+                reopen();
+                segment = only();
+            }
+            // another segment gets the intact ones
+            assertThat(segment.damagedParts()).containsExactly(Part.GRAPH);
+            assertOnlyAbsent(segment, others);
+        }
+    }
+
+    @Test
+    public void testTheOnlyVectorIsDamaged() throws IOException
+    {
+        source = source(1, NVQ_DIMENSION, 1);
+        VectorSegment segment = commit(StoreTester.write(store, source));
+        damage(segment, 0);
+        assertThatThrownBy(() -> segment.newVectorReader().read(0)).isInstanceOf(CorruptVectorFileException.class);
+        assertThatThrownBy(() -> store.withoutDamaged(segment)).isInstanceOf(CorruptVectorFileException.class)
+                                                               .hasMessageContaining("no stored vector that is intact");
+    }
+
+    /** What is found meanwhile is known to the segment that takes the place of the other. */
+    @Test
+    public void testDamageIsTakenOver() throws IOException
+    {
+        VectorSegment segment = withCodes();
+        int bad = firstNode(segment) == 30 ? 31 : 30;
+        damage(segment, bad);
+        segment.verify();
+        segment = commit(store.newNames(segment, names(OrdinalSet.EMPTY)));
+        assertThat(segment.newlyDamaged()).isEqualTo(OrdinalSet.of(bad));
+        assertOnlyAbsent(segment);
+    }
+
+    /** There is room to lock the files of the segment once. */
+    @Test
+    public void testLockedMemoryStays() throws IOException
+    {
+        store.close();
+        long[] reserved = new long[1];
+        long[] limit = { Long.MAX_VALUE };
+        MemoryLocker locker = new MemoryLocker()
+        {
+            @Override
+            public boolean reserve(long bytes)
+            {
+                if (reserved[0] + bytes > limit[0])
+                    return false;
+                reserved[0] += bytes;
+                return true;
+            }
+
+            @Override
+            public void free(long bytes)
+            {
+                reserved[0] -= bytes;
+            }
+
+            @Override
+            public MlockResult lock(ByteBuffer piece)
+            {
+                return MlockResult.LOCKED;
+            }
+
+            @Override
+            public void unlock(ByteBuffer piece)
+            {
+            }
+        };
+        store = VectorStoreFiles.open(stores, options(NVQ_DIMENSION, locker), 2);
+        VectorSegment segment = withCodes();
+        long locked = segment.lockedBytes();
+        assertThat(locked).isPositive().isEqualTo(reserved[0]);
+        limit[0] = locked;
+
+        // one that no change gets takes nothing away
+        store.newNames(segment, names(OrdinalSet.EMPTY)).release();
+        assertThat(segment.lockedBytes()).isEqualTo(locked);
+        int bad = firstNode(segment) == 30 ? 31 : 30;
+        damage(segment, bad);
+        segment.verify();
+        segment = commit(store.withoutDamaged(segment));
+        assertThat(segment.lockedBytes()).isEqualTo(locked);
+        segment = commit(store.newNames(segment, names(OrdinalSet.EMPTY)));
+        assertThat(segment.lockedBytes()).isEqualTo(locked);
+        // the copy of the ids that is not read any more gives its memory to the other one
+        FileDamage.flip(file(Kind.IDS, segment.number()), 50, 1);
+        segment.verify();
+        assertThat(segment.lockedBytes()).isEqualTo(locked);
+        assertThat(reserved[0]).isEqualTo(locked);
+        store.close();
+        assertThat(reserved[0]).isZero();
     }
 
     /** What a vector would be with its bytes damaged is never compared. */

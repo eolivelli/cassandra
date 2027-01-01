@@ -20,6 +20,7 @@ import java.nio.ByteBuffer;
 import java.util.Arrays;
 import java.util.Objects;
 import java.util.concurrent.atomic.AtomicLong;
+import javax.annotation.Nullable;
 
 import org.agrona.collections.Long2LongHashMap;
 
@@ -33,21 +34,37 @@ import org.apache.cassandra.io.util.FileUtils;
  * records stay, so that the nodes found can be scored again at the end of the walk without another read. A record begins
  * with the number of its node, which is checked.
  * <p>
+ * A walk goes on over a damaged vector. Where the {@link Vectors} have nothing to put in its place, the record has a
+ * vector that is like no other one, and no neighbours.
+ * <p>
  * For one thread.
  */
 public class RecordReader implements RandomAccessReader
 {
+    /** Says whether a stored vector is intact. */
+    interface Vectors
+    {
+        /**
+         * @param stored the bytes that were read, which are replaced when they are damaged and the vector is known from
+         * elsewhere
+         * @return whether the bytes are those of the vector now
+         */
+        boolean check(int ordinal, ByteBuffer stored) throws IOException;
+    }
+
     private static final long ABSENT = Long.MIN_VALUE;
 
     private final ReadFile file;
     private final RecordLayout layout;
-    private final int vectorBytes;
+    private final StoredVectors encoding;
     private final int degree;
-    private final OrdinalSet damaged;
+    private final Vectors vectors;
     private final AtomicLong nativeBytes;
     /** One record in each, the oldest replaced first. */
     private final ByteBuffer[] records;
     private final long[] nodes;
+    /** By place, whether the stored vector of the record is damaged. */
+    private final boolean[] areDamaged;
     /** By node, the place of its record. */
     private final Long2LongHashMap places = new Long2LongHashMap(ABSENT);
     private int next;
@@ -58,24 +75,23 @@ public class RecordReader implements RandomAccessReader
 
     /**
      * @param degree the most neighbours that a node can have
-     * @param vectorBytes those of a stored vector
      * @param kept the records that stay in memory, at least one
-     * @param damaged the nodes whose stored vector is damaged: they have no neighbours here
      * @param nativeBytes counts what the reader allocates
      */
-    RecordReader(ReadFile file, RecordLayout layout, int vectorBytes, int degree, int kept, OrdinalSet damaged,
+    RecordReader(ReadFile file, RecordLayout layout, StoredVectors encoding, int degree, int kept, Vectors vectors,
                  AtomicLong nativeBytes)
     {
         if (kept <= 0)
             throw new IllegalArgumentException("A reader cannot keep " + kept + " records");
-        this.vectorBytes = vectorBytes;
+        this.encoding = encoding;
         this.degree = degree;
-        this.damaged = damaged;
+        this.vectors = vectors;
         this.nativeBytes = nativeBytes;
         this.file = file;
         this.layout = layout;
         this.records = new ByteBuffer[kept];
         this.nodes = new long[kept];
+        this.areDamaged = new boolean[kept];
         Arrays.fill(nodes, ABSENT);
     }
 
@@ -107,7 +123,7 @@ public class RecordReader implements RandomAccessReader
         if (node < 0)
             throw new CorruptVectorFileException("Position " + position + " is outside the records");
         long start = layout.start(node);
-        current = record(node, start);
+        current = records[place(node, start)];
         RecordLayout.checkNode(current.getInt(0), node);
         currentStart = start;
         current.position((int) (position - start));
@@ -115,19 +131,27 @@ public class RecordReader implements RandomAccessReader
 
     /**
      * @return the stored vector of an ordinal, with a node or without, in the record: valid until the next read of another
-     * record. It is not compared with its checksum
+     * record. {@code null} when it is damaged: a search leaves the vector out
      */
+    @Nullable
     public ByteBuffer storedVector(int ordinal) throws IOException
     {
-        ByteBuffer vector = record(Objects.checkIndex(ordinal, layout.size), layout.start(ordinal)).duplicate();
-        vector.position(Integer.BYTES).limit(Integer.BYTES + vectorBytes);
+        int place = place(Objects.checkIndex(ordinal, layout.size), layout.start(ordinal));
+        return areDamaged[place] ? null : storedVector(records[place]);
+    }
+
+    private ByteBuffer storedVector(ByteBuffer record)
+    {
+        ByteBuffer vector = record.duplicate();
+        vector.position(Integer.BYTES).limit(Integer.BYTES + encoding.bytes());
         return vector.slice();
     }
 
-    private ByteBuffer record(long node, long start) throws IOException
+    /** @return the place of the record */
+    private int place(long node, long start) throws IOException
     {
         long known = places.get(node);
-        return records[known == ABSENT ? load(node, start) : (int) known];
+        return known == ABSENT ? load(node, start) : (int) known;
     }
 
     /** @return the place of the record, which replaces the oldest one */
@@ -149,8 +173,13 @@ public class RecordReader implements RandomAccessReader
         reads++;
         if (record.getInt(0) != RecordLayout.NO_NODE)
             RecordLayout.checkNode(record.getInt(0), node);
-        if (damaged.contains((int) node))
+        ByteBuffer vector = storedVector(record);
+        areDamaged[place] = !vectors.check((int) node, vector);
+        if (areDamaged[place])
+        {
+            vector.duplicate().put(encoding.likeNoOther());
             record.putInt(neighbours(), 0);
+        }
         checkNeighbours(record, node);
         nodes[place] = node;
         places.put(node, place);

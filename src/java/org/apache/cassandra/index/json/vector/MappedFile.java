@@ -32,7 +32,8 @@ import org.apache.cassandra.utils.INativeLibrary.MlockResult;
  * entry of up to {@link #OVERLAP_BYTES} is never cut.
  * <p>
  * The reads may come from any thread. None may run during {@link #close} or after it: the memory is gone. The segment
- * that owns the file closes it when nobody holds a reference any more.
+ * that owns the file closes it when nobody holds a reference any more. Two objects of a segment can {@link #share} one,
+ * which is then locked once.
  */
 final class MappedFile implements Closeable
 {
@@ -52,6 +53,8 @@ final class MappedFile implements Closeable
     private volatile MemoryLocker lockedBy;
     @Nullable
     private volatile String lockFailure;
+    /** How many {@link #close} it. Guarded by this. */
+    private int owners = 1;
     /** Keeps the reads of {@link #readAhead}, of which nothing else is used. */
     @SuppressWarnings("unused")
     private volatile int readAhead;
@@ -84,6 +87,15 @@ final class MappedFile implements Closeable
             throw e;
         }
         mappedBytes = bytes;
+    }
+
+    /** @return whether the caller owns the file too, and has to close it; {@code false} when it is closed */
+    synchronized boolean share()
+    {
+        if (owners == 0)
+            return false;
+        owners++;
+        return true;
     }
 
     long length()
@@ -223,6 +235,17 @@ final class MappedFile implements Closeable
         }
     }
 
+    /** Gives the locked memory back. The reads go on. */
+    synchronized void unlock()
+    {
+        MemoryLocker locker = lockedBy;
+        if (locker == null)
+            return;
+        unlock(locker, Integer.MAX_VALUE);
+        lockedBy = null;
+        locker.free(mappedBytes);
+    }
+
     /**
      * Reads the pages of a file that is not locked, for the first searches not to wait for each. The system drops them
      * again when it needs the memory.
@@ -259,6 +282,8 @@ final class MappedFile implements Closeable
     @Override
     public synchronized void close()
     {
+        if (owners == 0 || --owners > 0)
+            return;
         MemoryLocker locker = lockedBy;
         if (locker != null)
             unlock(locker, Integer.MAX_VALUE);

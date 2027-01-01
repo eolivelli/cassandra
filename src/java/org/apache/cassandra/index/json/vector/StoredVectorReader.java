@@ -18,13 +18,14 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Objects;
+import javax.annotation.Nullable;
 
 /**
  * Reads the stored vectors of a segment, in any order, each with one positional read at the place that the manifest gives,
  * and compares each with its checksum: to copy it, or to make something else of it. For one thread, which holds a
  * reference to the segment.
  */
-public final class StoredVectorReader
+public final class StoredVectorReader implements RecordReader.Vectors
 {
     private final VectorSegment segment;
     private final ReadFile file;
@@ -39,17 +40,22 @@ public final class StoredVectorReader
 
     /**
      * @return the stored vector, valid until the next call
-     * @throws CorruptVectorFileException when it is damaged, as it was found before or now: see {@link
-     * VectorSegment#damagedVectors}
+     * @throws CorruptVectorFileException when it is damaged, as it was found before or now, or has no name: see {@link
+     * VectorSegment#isAbsent}
      */
     public ByteBuffer read(int ordinal) throws IOException
     {
-        if (segment.isAbsent(Objects.checkIndex(ordinal, segment.size())))
-            throw segment.damagedVector(ordinal, null);
+        if (segment.isAbsent(ordinal))
+            throw new CorruptVectorFileException("Vector " + ordinal + " of segment " + segment.number() + " is absent");
+        return readStored(ordinal);
+    }
+
+    private ByteBuffer readStored(int ordinal) throws IOException
+    {
         buffer.clear();
         try
         {
-            file.readFully(buffer, segment.entry.layout.storedVector(ordinal));
+            file.readFully(buffer, segment.entry.layout.storedVector(Objects.checkIndex(ordinal, segment.size())));
         }
         catch (CorruptVectorFileException e)
         {
@@ -59,5 +65,62 @@ public final class StoredVectorReader
         if (StoredVectors.checksum(buffer) != segment.ids().checksum(ordinal))
             throw segment.damagedVector(ordinal, null);
         return buffer;
+    }
+
+    /**
+     * @return the vector that stands for the ordinal in a walk, valid until the next call: also of one without a name, and
+     * for a damaged one that is the node of others an equal one of these. {@code null} when there is none
+     */
+    @Nullable
+    ByteBuffer readForWalks(int ordinal) throws IOException
+    {
+        if (!segment.isDamaged(ordinal))
+        {
+            try
+            {
+                return readStored(ordinal);
+            }
+            catch (CorruptVectorFileException e)
+            {
+                // the segment knows it now
+            }
+        }
+        return readEqual(ordinal);
+    }
+
+    /** That of a walk: see {@link #readForWalks}. */
+    @Override
+    public boolean check(int ordinal, ByteBuffer stored) throws IOException
+    {
+        if (!segment.isDamaged(ordinal))
+        {
+            if (StoredVectors.checksum(stored) == segment.ids().checksum(ordinal))
+                return true;
+            segment.noteDamaged(ordinal);
+        }
+        ByteBuffer equal = readEqual(ordinal);
+        if (equal == null)
+            return false;
+        stored.duplicate().put(equal);
+        return true;
+    }
+
+    @Nullable
+    private ByteBuffer readEqual(int node) throws IOException
+    {
+        for (int other = segment.equalToNode(node); other >= 0; other = segment.equalToNode(node))
+        {
+            try
+            {
+                return readStored(other);
+            }
+            catch (CorruptVectorFileException e)
+            {
+                // with too many damaged ones no more are noted
+                if (!segment.isDamaged(other))
+                    return null;
+            }
+        }
+        return null;
     }
 }

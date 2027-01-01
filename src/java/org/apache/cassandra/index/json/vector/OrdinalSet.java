@@ -56,9 +56,24 @@ final class OrdinalSet
 
     OrdinalSet with(OrdinalSet others)
     {
-        int[] all = Arrays.copyOf(ordinals, ordinals.length + others.ordinals.length);
-        System.arraycopy(others.ordinals, 0, all, ordinals.length, others.ordinals.length);
-        return of(all);
+        if (containsAll(others))
+            return this;
+        int[] all = new int[ordinals.length + others.ordinals.length];
+        int size = 0;
+        int i = 0;
+        int j = 0;
+        while (i < ordinals.length || j < others.ordinals.length)
+        {
+            int next = j == others.ordinals.length || i < ordinals.length && ordinals[i] <= others.ordinals[j]
+                       ? ordinals[i]
+                       : others.ordinals[j];
+            if (i < ordinals.length && ordinals[i] == next)
+                i++;
+            if (j < others.ordinals.length && others.ordinals[j] == next)
+                j++;
+            all[size++] = next;
+        }
+        return new OrdinalSet(Arrays.copyOf(all, size));
     }
 
     int size()
@@ -84,7 +99,15 @@ final class OrdinalSet
 
     boolean containsAll(OrdinalSet others)
     {
-        return with(others).size() == size();
+        int i = 0;
+        for (int other : others.ordinals)
+        {
+            while (i < ordinals.length && ordinals[i] < other)
+                i++;
+            if (i == ordinals.length || ordinals[i] != other)
+                return false;
+        }
+        return true;
     }
 
     /** Writes the number of the ordinals, and the distance of each from the one before. */
