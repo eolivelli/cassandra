@@ -378,6 +378,18 @@ public class GraphSearchTest
                 }
             }
             assertThat(found / (double) (K * QUERIES.length)).isGreaterThan(0.9);
+
+            // jvector writes no vector for an ordinal without a node, but there is room for it
+            int copy = first / 2;
+            ByteBuffer vector = ByteBuffer.allocate(DIMENSION * Float.BYTES);
+            for (int d = 0; d < DIMENSION; d++)
+                vector.putFloat(vectors[copy].get(d));
+            vector.flip();
+            try (FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
+            {
+                channel.write(vector, gaps.vectorsOffset + copy * (long) DIMENSION * Float.BYTES);
+            }
+            assertThat(COSINE.compare(full.read(copy), vectors[copy])).isCloseTo(1, offset(1e-6f));
         }
     }
 

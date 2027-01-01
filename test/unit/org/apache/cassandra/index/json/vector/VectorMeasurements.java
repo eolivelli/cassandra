@@ -65,7 +65,7 @@ import static org.apache.cassandra.index.json.vector.VectorData.COSINE;
  * and of the vectors given.
  * <pre>
  * java -Xmx6g --add-modules jdk.incubator.vector -cp ... org.apache.cassandra.index.json.vector.VectorMeasurements \
- *      codes|compactions|identical|groups|limits|placements|first|entry|copies|near|nearest|find|rebuild|live \
+ *      codes|compactions|identical|groups|limits|placements|first|entry|copies|near|almost|nearest|find|rebuild|live \
  *      [directory [dimension [vectors [threads [base.fvecs queries.fvecs]]]]]
  * </pre>
  * Without the files of vectors, they are generated in clusters. The directory gets the files of the segments, which stay.
@@ -132,6 +132,9 @@ public final class VectorMeasurements
                 break;
             case "near":
                 new VisitLimitMeasurements(measurements).nearOneAnother();
+                break;
+            case "almost":
+                new VisitLimitMeasurements(measurements).almostEqual();
                 break;
             case "nearest":
                 new VisitLimitMeasurements(measurements).nearestRejected();

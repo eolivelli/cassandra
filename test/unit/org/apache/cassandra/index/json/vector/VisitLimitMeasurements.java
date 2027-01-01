@@ -24,10 +24,12 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.stream.IntStream;
 
@@ -455,6 +457,45 @@ final class VisitLimitMeasurements
         report();
     }
 
+    /**
+     * The first vectors are all but equal, as when a model gives the same text not quite the same vector twice: their hashes
+     * differ, their codes may not. One node for each, or one for each code; graphs built by codes, or by the vectors as the
+     * recent ones are.
+     */
+    void almostEqual() throws Exception
+    {
+        VectorFloat<?>[] queries = data.queries();
+        VectorFloat<?>[] some = Arrays.copyOf(queries, 200);
+        VectorFloat<?>[] untouched = data.base(data.count);
+        int[] inOrder = IntStream.range(0, data.count).toArray();
+        for (float share : new float[]{ 0.05f, 0.01f, 0.001f })
+        {
+            for (int sample = 0; sample < SAMPLES; sample++)
+            {
+                VectorFloat<?>[] vectors = untouched.clone();
+                VectorFloat<?>[] near = data.near(vectors[sample], some);
+                VectorFloat<?>[] ordinary = ordinary(queries, sample);
+                FixedBitSet group = group(vectors, sample, Group.FIRST_NEAR, 1000, share);
+                for (int way = 0; way < 4; way++)
+                {
+                    boolean isByCode = way % 2 == 1;
+                    boolean isExact = way >= 2;
+                    String name = "1,000 almost equal first, share " + share + (isByCode ? ", a node for each code" : "")
+                                  + (isExact ? ", built by vectors" : "");
+                    try (Graph graph = new Graph(vectors, isByCode ? null : inOrder, group, false, false, isExact))
+                    {
+                        FixedBitSet rejected = graph.nodes.clone();
+                        rejected.clear(0, 1000);
+                        measure(name + ", ordinary, live", graph, ordinary, graph.nodes, Rule.PROPOSED, BEAM, GRAPH_ENTRY);
+                        measure(name + ", ordinary, rejected", graph, ordinary, rejected, Rule.PROPOSED, BEAM, GRAPH_ENTRY);
+                        measure(name + ", near, rejected", graph, near, rejected, Rule.PROPOSED, BEAM, GRAPH_ENTRY);
+                    }
+                }
+            }
+        }
+        report();
+    }
+
     /** @param one the copies are rejected but for one of them */
     private void states(String name, Graph graph, VectorFloat<?>[] ordinary, VectorFloat<?>[] near, FixedBitSet rejected,
                         FixedBitSet one, int entry) throws IOException
@@ -709,6 +750,14 @@ final class VisitLimitMeasurements
 
     private FixedBitSet group(VectorFloat<?>[] vectors, int centre, Group kind, int count)
     {
+        return group(vectors, centre, kind, count, 0.15f);
+    }
+
+    /**
+     * @param share of another vector in each of those near one another
+     */
+    private FixedBitSet group(VectorFloat<?>[] vectors, int centre, Group kind, int count, float share)
+    {
         boolean copies = kind != Group.NEAR && kind != Group.FIRST_NEAR;
         Random random = new Random(41 + centre);
         FixedBitSet group = new FixedBitSet(data.count);
@@ -734,12 +783,12 @@ final class VisitLimitMeasurements
             VectorFloat<?> other = vectors[random.nextInt(data.count)];
             float[] values = new float[data.dimension];
             for (int d = 0; d < data.dimension; d++)
-                values[d] = 0.85f * same.get(d) + 0.15f * other.get(d);
+                values[d] = (1 - share) * same.get(d) + share * other.get(d);
             vectors[i] = VectorData.unit(values);
             similarity += 2 * COSINE.compare(same, vectors[i]) - 1;
         }
         if (!copies)
-            print(" group %d: mean cosine to its centre %.3f", centre, similarity / (count - 1));
+            print(" group %d: mean cosine to its centre %.6f", centre, similarity / (count - 1));
         return group;
     }
 
@@ -821,22 +870,35 @@ final class VisitLimitMeasurements
             this(vectors, order, group, false, false);
         }
 
-        /**
-         * @param order the ordinals that get a node, in the order of insertion
-         */
         Graph(VectorFloat<?>[] vectors, int[] order, FixedBitSet group, boolean isHierarchical, boolean isRefined)
         throws Exception
         {
+            this(vectors, order, group, isHierarchical, isRefined, false);
+        }
+
+        /**
+         * @param inserted the ordinals that get a node, in the order of insertion; null for the first one of each code
+         * @param isExact whether the graph is built by the scores of the vectors, and not of their codes
+         */
+        Graph(VectorFloat<?>[] vectors, int[] inserted, FixedBitSet group, boolean isHierarchical, boolean isRefined,
+              boolean isExact)
+        throws Exception
+        {
             this.vectors = vectors;
-            nodes = new FixedBitSet(vectors.length);
-            for (int ordinal : order)
-                nodes.set(ordinal);
             ProductQuantization pq = data.trainPq(vectors, data.dimension / 4);
             PQVectors encoded = pq.encodeAll(VectorData.values(vectors), data.pool);
             codesFile = data.create("codes-limits");
             MappedCodes.write(encoded, codesFile);
             codes = MappedCodes.cosine(pq, codesFile);
-            BuildScoreProvider scores = BuildScoreProvider.pqBuildScoreProvider(COSINE, encoded);
+            Set<Long> seen = new HashSet<>();
+            int[] order = inserted != null ? inserted
+                                           : IntStream.range(0, vectors.length).filter(i -> seen.add(codes.hash(i))).toArray();
+            nodes = new FixedBitSet(vectors.length);
+            for (int ordinal : order)
+                nodes.set(ordinal);
+            BuildScoreProvider scores = isExact
+                                        ? BuildScoreProvider.randomAccessScoreProvider(VectorData.values(vectors), COSINE)
+                                        : BuildScoreProvider.pqBuildScoreProvider(COSINE, encoded);
             ImmutableGraphIndex graph = VectorMeasurements.timed("graph", order.length, () ->
                 VectorData.build(scores, VectorData.values(vectors), data.pool, order, isHierarchical, isRefined));
             VectorMeasurements.reachable(graph, group);
