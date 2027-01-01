@@ -165,6 +165,8 @@ public final class VectorLog extends SharedFiles
     private volatile long written = VectorFileHeader.BYTES;
     /** Whether {@link #written} is the end of the last good record. */
     private volatile boolean isReplayed;
+    // guarded by this
+    private boolean isBeingReplayed;
     @Nullable
     private IOException writeFailure;
     // written under syncLock
@@ -184,12 +186,15 @@ public final class VectorLog extends SharedFiles
     /** Creates the file, which a manifest has to list next. After a failure there is none. */
     static VectorLog create(StoreDirectory directory, Entry entry) throws IOException
     {
+        // when the file exists it is not ours to delete
+        FileChannel created = FileChannel.open(directory.file(VectorFileHeader.Kind.LOG, entry.number),
+                                               StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
         VectorLog log = new VectorLog(directory, entry, Listing.NEW);
+        log.writes = created;
         try
         {
             ByteBuffer header = VectorFileHeader.encode(VectorFileHeader.Kind.LOG, directory.id, entry.number);
             log.seed = header.getInt(VectorFileHeader.CHECKSUM_OFFSET);
-            log.writes = FileChannel.open(log.path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             while (header.hasRemaining())
                 log.writes.write(header);
             SyncUtil.force(log.writes, true);
@@ -527,32 +532,55 @@ public final class VectorLog extends SharedFiles
      * Then the log can be written again. When the file cannot be read the state is {@link FileState#UNREADABLE}, and the
      * replay starts again after {@link VectorStoreFiles#retryUnreadable}. When the file cannot be synced the consumer has
      * every record, and the log takes no more.
+     *
+     * @param consumer can wait for changes of the store, but for those that remove this log
      */
-    public synchronized Scan replay(Consumer consumer) throws IOException
+    public Scan replay(Consumer consumer) throws IOException
     {
-        checkOpen();
-        ReadFile.checkNotInterrupted();
-        if (isReplayed || state() != FileState.READY)
-            throw new IllegalStateException(path + " is in use, or is " + state());
-        long length = reads.size();
-        Scan scan = scanTo(length, consumer);
-        long end = length - scan.tailBytes;
-        written = end;
-        isReplayed = true;
+        synchronized (this)
+        {
+            checkOpen();
+            ReadFile.checkNotInterrupted();
+            if (isReplayed || isBeingReplayed || state() != FileState.READY)
+                throw new IllegalStateException(path + " is in use, or is " + state());
+            isBeingReplayed = true;
+        }
         try
         {
-            if (scan.tailBytes > 0)
+            long length = reads.size();
+            Scan scan = scanTo(length, consumer);
+            cut(length - scan.tailBytes, scan.tailBytes > 0);
+            return scan;
+        }
+        finally
+        {
+            synchronized (this)
+            {
+                isBeingReplayed = false;
+            }
+        }
+    }
+
+    private synchronized void cut(long end, boolean hasTail) throws IOException
+    {
+        written = end;
+        try
+        {
+            if (hasTail)
                 writes.truncate(end);
             // the process that wrote the records may have ended before their sync
             SyncUtil.force(writes, true);
+            synced = end;
         }
         catch (IOException e)
         {
             syncFailure = e;
             throw e;
         }
-        synced = end;
-        return scan;
+        finally
+        {
+            isReplayed = true;
+        }
     }
 
     @Override

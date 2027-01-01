@@ -69,9 +69,11 @@ public final class VectorStoreFiles implements Closeable
     private final long bootCounter;
     /** Replaced under this. */
     private volatile FileSet current;
-    private volatile boolean isClosed;
 
     // guarded by this
+    /** The thread in {@link #whileUnchanged}. */
+    @Nullable
+    private Thread unchangedFor;
     private long nextVersion;
     private long nextFile;
     /** Why it is not known which version a restart finds: the one of {@link #current}, or one that failed half-way. */
@@ -369,17 +371,60 @@ public final class VectorStoreFiles implements Closeable
     }
 
     /**
-     * Runs the action while every change waits, so that the manifest on the disk is that of the files: to copy or link
-     * the store. Logs can be written meanwhile.
+     * Runs the action while every change waits, and {@link #close}, so that the manifest on the disk is that of the
+     * files: to copy or link the store. Meanwhile logs are written, and new files. The action can make no change, nor wait
+     * for one.
      *
      * @throws IOException also when it is not known which manifest a restart would find
      */
-    public synchronized void whileUnchanged(FileSetAction action) throws IOException
+    public void whileUnchanged(FileSetAction action) throws IOException
     {
-        checkUsable();
-        if (failure != null)
-            throw new IOException("The last change of " + directory.path + " failed half-way", failure);
-        action.run(current);
+        FileSet files;
+        synchronized (this)
+        {
+            awaitAction();
+            files = acquire();
+            if (failure != null)
+            {
+                files.release();
+                throw new IOException("The last change of " + directory.path + " failed half-way", failure);
+            }
+            unchangedFor = Thread.currentThread();
+        }
+        try
+        {
+            action.run(files);
+        }
+        finally
+        {
+            files.release();
+            synchronized (this)
+            {
+                unchangedFor = null;
+                notifyAll();
+            }
+        }
+    }
+
+    /** Waits for the end of {@link #whileUnchanged}. Called under this, which it leaves meanwhile. */
+    private void awaitAction()
+    {
+        if (unchangedFor == Thread.currentThread())
+            throw new IllegalStateException(directory.path + " is not to be changed by who needs it unchanged");
+        boolean isInterrupted = false;
+        while (unchangedFor != null)
+        {
+            try
+            {
+                wait();
+            }
+            catch (InterruptedException e)
+            {
+                isInterrupted = true;
+            }
+        }
+        if (isInterrupted)
+            Thread.currentThread().interrupt();
     }
 
     private synchronized long allocateFile()
@@ -390,8 +435,7 @@ public final class VectorStoreFiles implements Closeable
 
     private void checkUsable()
     {
-        if (isClosed)
-            throw new IllegalStateException("The vector store " + directory.path + " is closed");
+        directory.checkUsable();
     }
 
     /**
@@ -411,6 +455,7 @@ public final class VectorStoreFiles implements Closeable
      * has the same number. Or it is released
      * @throws CorruptVectorFileException when the vectors are damaged, which makes the given segment
      * {@link FileState#LOST}
+     * @throws IllegalStateException when the store is closed, also if that happens meanwhile
      */
     public VectorSegment newCodes(VectorSegment segment, Codebook codebook) throws IOException
     {
@@ -557,6 +602,20 @@ public final class VectorStoreFiles implements Closeable
             throw new IllegalArgumentException("Two files have the same number " + number);
     }
 
+    /** A segment with new codes has the other files of the one that it was made from, which can be gone by now. */
+    private void checkReplaces(VectorSegment added)
+    {
+        if (added.ownPaths().size() == added.paths().size())
+            return;
+        for (VectorSegment segment : current.segments())
+        {
+            if (segment.number() == added.number())
+                return;
+        }
+        throw new IllegalArgumentException("New codes are added for segment " + added.number() + ", which "
+                                           + directory.path + " does not have any more");
+    }
+
     /** @return the set after the change, with a reference for the store */
     private FileSet changed(Change change)
     {
@@ -566,6 +625,13 @@ public final class VectorStoreFiles implements Closeable
                 throw new IllegalArgumentException(files.paths() + " are not files of " + directory.path);
             if (files.listing() != Listing.NEW && files.listing() != Listing.DOUBTFUL)
                 throw new IllegalArgumentException(files.paths() + " were added already");
+        }
+        for (VectorSegment segment : change.addedSegments)
+            checkReplaces(segment);
+        for (SharedFiles files : change.added())
+        {
+            if (directory.isAnyUnwanted(files.paths()))
+                throw new IllegalArgumentException(files.paths() + " are being deleted");
         }
         Map<Long, Codebook> codebooks = new TreeMap<>();
         Map<Long, VectorSegment> segments = new TreeMap<>();
@@ -644,11 +710,29 @@ public final class VectorStoreFiles implements Closeable
         }
     }
 
-    private synchronized void commit(Change change) throws IOException
+    private void commit(Change change) throws IOException
+    {
+        FileSet old;
+        List<Path> unlisted;
+        synchronized (this)
+        {
+            awaitAction();
+            old = current;
+            unlisted = replace(old, change);
+        }
+        // not under the monitor: the executor can run what follows the last release on this thread
+        for (SharedFiles files : change.added())
+            files.release();
+        old.release();
+        // what remains is only a matter of space
+        directory.delete(unlisted);
+    }
+
+    /** @return the files that only earlier versions have */
+    private List<Path> replace(FileSet old, Change change) throws IOException
     {
         checkUsable();
         ReadFile.checkNotInterrupted();
-        FileSet old = current;
         FileSet next = changed(change);
         List<VectorLog> stopped = new ArrayList<>();
         try
@@ -689,12 +773,7 @@ public final class VectorStoreFiles implements Closeable
             throw e;
         }
         current = next;
-        List<Path> unlisted = settle(old, next);
-        for (SharedFiles files : change.added())
-            files.release();
-        old.release();
-        // what remains is only a matter of space
-        directory.delete(unlisted);
+        return settle(old, next);
     }
 
     /**
@@ -777,19 +856,40 @@ public final class VectorStoreFiles implements Closeable
      *
      * @return whether everything can be read, or is known to be damaged
      */
-    public synchronized boolean retryUnreadable() throws IOException
+    public boolean retryUnreadable() throws IOException
+    {
+        FileSet old;
+        List<VectorSegment> openedSegments = new ArrayList<>();
+        synchronized (this)
+        {
+            old = current;
+            if (!openUnreadable(old, openedSegments))
+                return true;
+        }
+        old.release();
+        loadInMemory(openedSegments);
+        return !hasUnreadable(current);
+    }
+
+    private static boolean hasUnreadable(FileSet set)
+    {
+        for (SharedFiles files : set.all())
+        {
+            if (files.state() == FileState.UNREADABLE)
+                return true;
+        }
+        return false;
+    }
+
+    /** @return whether there is another set now */
+    private boolean openUnreadable(FileSet old, List<VectorSegment> openedSegments) throws IOException
     {
         checkUsable();
         ReadFile.checkNotInterrupted();
-        FileSet old = current;
-        boolean isAnyUnreadable = false;
-        for (SharedFiles files : old.all())
-            isAnyUnreadable |= files.state() == FileState.UNREADABLE;
-        if (!isAnyUnreadable)
-            return true;
+        if (!hasUnreadable(old))
+            return false;
 
         List<SharedFiles> opened = new ArrayList<>();
-        List<VectorSegment> openedSegments = new ArrayList<>();
         try
         {
             Map<Long, Codebook> codebooks = new TreeMap<>();
@@ -818,26 +918,26 @@ public final class VectorStoreFiles implements Closeable
             for (SharedFiles files : opened)
                 files.release();
         }
-        old.release();
-        loadInMemory(openedSegments);
-        for (SharedFiles files : opened)
-        {
-            if (files.state() == FileState.UNREADABLE)
-                return false;
-        }
         return true;
     }
 
     /**
      * Releases the files. They are closed once nobody uses them, and not deleted. Unsynced records of a log are only
      * as durable as the operating system makes them.
+     * <p>
+     * Whoever writes a segment, new codes, a log or a codebook ends before this. One that does not fails, and leaves its
+     * files to the next opening of the store.
      */
     @Override
-    public synchronized void close()
+    public void close()
     {
-        if (isClosed)
-            return;
-        isClosed = true;
+        synchronized (this)
+        {
+            awaitAction();
+            if (directory.isClosed())
+                return;
+            directory.close();
+        }
         current.release();
     }
 }

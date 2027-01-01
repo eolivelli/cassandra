@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.io.UncheckedIOException;
 import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.BitSet;
 import java.util.EnumMap;
@@ -78,6 +79,7 @@ public final class SegmentWriter
 
     private boolean areUnitLength = true;
     private boolean isUsed;
+    private final List<Path> created = new ArrayList<>();
 
     SegmentWriter(StoreDirectory directory, long number, VectorSource vectors, ImmutableGraphIndex graph)
     {
@@ -145,6 +147,7 @@ public final class SegmentWriter
      * to be added to a {@link VectorStoreFiles.Change}, or released. After a failure no file is left. It can be called
      * once.
      *
+     * @throws IllegalStateException when the store is closed, also if that happens meanwhile
      * @throws CorruptVectorFileException when the source is damaged
      */
     public VectorSegment write() throws IOException
@@ -152,6 +155,7 @@ public final class SegmentWriter
         if (isUsed)
             throw new IllegalStateException("Segment " + number + " of " + directory.path + " was written already");
         isUsed = true;
+        directory.checkUsable();
         ReadFile.checkNotInterrupted();
         sharedNodes.finish();
         check();
@@ -164,8 +168,7 @@ public final class SegmentWriter
         }
         catch (IOException | RuntimeException | Error e)
         {
-            for (Kind kind : Kind.OF_SEGMENT)
-                SharedFiles.delete(directory.file(kind, number));
+            directory.deleteNew(created);
             // jvector's suppliers cannot throw the exceptions of the source
             if (e instanceof UncheckedIOException)
                 throw ((UncheckedIOException) e).getCause();
@@ -182,6 +185,7 @@ public final class SegmentWriter
     private static VectorSegment openWritten(StoreDirectory directory, SegmentEntry entry, @Nullable Codebook codebook,
                                              @Nullable List<Path> ownPaths, Check check) throws IOException
     {
+        directory.checkUsable();
         VectorSegment segment = VectorSegment.open(directory, entry, codebook, SharedFiles.Listing.NEW, ownPaths);
         try
         {
@@ -190,6 +194,7 @@ public final class SegmentWriter
                                       segment.failure());
             check.check(segment);
             segment.loadInMemory();
+            directory.checkUsable();
             return segment;
         }
         catch (IOException | RuntimeException | Error e)
@@ -215,9 +220,11 @@ public final class SegmentWriter
                                                + " cannot get new codes: they are in the records, or its graph is damaged");
         VectorSource vectors = segment.newSource();
         Path path = directory.file(Kind.CODES, codesNumber);
+        List<Path> created = new ArrayList<>();
         FileSum codes;
         try (VectorFileWriter out = new VectorFileWriter(path, Kind.CODES, directory.id, codesNumber))
         {
+            created.add(path);
             for (int i = 0; i < vectors.size(); i++)
                 TYPES.writeByteSequence(out, codebook.quantization().encode(vectors.vector(i)));
             vectors.finish();
@@ -226,7 +233,7 @@ public final class SegmentWriter
         }
         catch (IOException | RuntimeException | Error e)
         {
-            SharedFiles.delete(path);
+            directory.deleteNew(created);
             throw e;
         }
         return openWritten(directory, segment.entry.withCodes(codebook.number(), codesNumber, codes), codebook,
@@ -309,8 +316,11 @@ public final class SegmentWriter
 
     private FileSum write(Kind kind, Content content) throws IOException
     {
-        try (VectorFileWriter out = new VectorFileWriter(directory.file(kind, number), kind, directory.id, number))
+        directory.checkUsable();
+        Path path = directory.file(kind, number);
+        try (VectorFileWriter out = new VectorFileWriter(path, kind, directory.id, number))
         {
+            created.add(path);
             content.write(out);
             return out.finish();
         }

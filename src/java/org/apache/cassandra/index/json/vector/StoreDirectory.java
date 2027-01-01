@@ -58,6 +58,7 @@ final class StoreDirectory
     private final Map<Path, Integer> users = new HashMap<>();
     /** What is deleted when the last of them closes it. */
     private final Set<Path> unwanted = new HashSet<>();
+    private volatile boolean isClosed;
 
     StoreDirectory(Path path, StoreId id, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker,
                    Executor cleaner)
@@ -68,6 +69,23 @@ final class StoreDirectory
         this.similarity = similarity;
         this.locker = locker;
         this.cleaner = cleaner;
+    }
+
+    boolean isClosed()
+    {
+        return isClosed;
+    }
+
+    void checkUsable()
+    {
+        if (isClosed)
+            throw new IllegalStateException("The vector store " + path + " is closed");
+    }
+
+    /** From now on another opening of the store gives the numbers that no manifest has: see {@link #deleteNew}. */
+    synchronized void close()
+    {
+        isClosed = true;
     }
 
     /** A file whose name is one that the store gives. */
@@ -174,6 +192,29 @@ final class StoreDirectory
         }
         for (Path file : deleted)
             SharedFiles.delete(file);
+    }
+
+    /**
+     * @return whether a file that somebody has open is deleted after its last use
+     */
+    synchronized boolean isAnyUnwanted(Collection<Path> files)
+    {
+        for (Path file : files)
+        {
+            if (unwanted.contains(file))
+                return true;
+        }
+        return false;
+    }
+
+    /**
+     * Deletes files that the caller created and no manifest ever had. After {@link #close} they stay: another opening of
+     * the store has deleted them already, or will, and can have files of its own with the same names.
+     */
+    synchronized void deleteNew(Collection<Path> files)
+    {
+        if (!isClosed)
+            delete(files);
     }
 
     /** Deletes the files, each once nothing has it open any more. */

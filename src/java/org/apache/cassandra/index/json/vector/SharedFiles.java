@@ -119,7 +119,7 @@ abstract class SharedFiles
             if (listing != Listing.NEW)
                 return;
         }
-        directory.delete(ownPaths());
+        directory.deleteNew(ownPaths());
     }
 
     /**
@@ -133,7 +133,7 @@ abstract class SharedFiles
             if (!isDisposed)
                 return;
         }
-        directory.delete(ownPaths());
+        directory.deleteNew(ownPaths());
     }
 
     /** A file that stays is only a matter of space: the next start of the store deletes it. */
@@ -154,9 +154,15 @@ abstract class SharedFiles
         return listing;
     }
 
-    final synchronized void setListing(Listing listing)
+    /** Only a change that concerns the files waits for what is written to them. */
+    final void setListing(Listing listing)
     {
-        this.listing = listing;
+        if (this.listing == listing)
+            return;
+        synchronized (this)
+        {
+            this.listing = listing;
+        }
     }
 
     public FileState state()
@@ -171,8 +177,11 @@ abstract class SharedFiles
         return failure;
     }
 
-    final void fail(FileState state, IOException failure)
+    /** What is lost stays so. */
+    final synchronized void fail(FileState state, IOException failure)
     {
+        if (this.state == FileState.LOST)
+            return;
         this.failure = failure;
         this.state = state;
     }

@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.DirectoryStream;
+import java.nio.file.FileAlreadyExistsException;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
 import java.nio.file.Path;
@@ -29,6 +30,7 @@ import java.util.TreeSet;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 
 import com.sun.jna.Native;
@@ -42,6 +44,8 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import io.github.jbellis.jvector.quantization.PQVectors;
+import io.github.jbellis.jvector.quantization.ProductQuantization;
+import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -811,6 +815,194 @@ public class VectorStoreFilesTest
         store.close();
     }
 
+    /** A build ends after its store was closed and opened again, and the number of its segment was given again. */
+    @Test
+    public void testWriterThatOutlivesItsStore() throws IOException
+    {
+        Source source = source(300, NVQ_DIMENSION, 1);
+        VectorStoreFiles closed = create();
+        VectorSegment released = write(closed, source);
+        VectorLog log = closed.newLog(VectorLog.Kind.RECENT);
+        VectorStoreFiles[] reopened = new VectorStoreFiles[1];
+        // it is closed when everything is written but not yet checked
+        SegmentWriter interrupted = closed.newSegment(new Forwarding(source)
+        {
+            @Override
+            public void finish() throws IOException
+            {
+                closed.close();
+                reopened[0] = open();
+                VectorSegment segment = write(reopened[0], source);
+                assertThat(segment.number()).isEqualTo(4);
+                reopened[0].change().add(segment).commit();
+            }
+        }, graph(source));
+        // its number is not on the disk when the store is opened
+        SegmentWriter late = closed.newSegment(source, graph(source));
+        assertThatThrownBy(interrupted::write).isInstanceOf(IllegalStateException.class).hasMessageContaining("is closed");
+        TreeSet<String> names = names(directory(1));
+        assertThat(names).hasSize(2 + 4).contains("graph-4");
+        assertThatThrownBy(late::write).isInstanceOf(IllegalStateException.class).hasMessageContaining("is closed");
+        released.release();
+        log.release();
+        assertThat(names(directory(1))).isEqualTo(names);
+        reopened[0].close();
+        reopened[0] = open();
+        assertHolds(only(reopened[0]), source);
+        reopened[0].close();
+    }
+
+    private static class Forwarding implements VectorSource
+    {
+        private final Source source;
+
+        private Forwarding(Source source)
+        {
+            this.source = source;
+        }
+
+        @Override
+        public int size()
+        {
+            return source.size();
+        }
+
+        @Override
+        public long id(int ordinal)
+        {
+            return source.id(ordinal);
+        }
+
+        @Override
+        public long token(int ordinal)
+        {
+            return source.token(ordinal);
+        }
+
+        @Override
+        public Bytes key(int ordinal)
+        {
+            return source.key(ordinal);
+        }
+
+        @Override
+        public VectorFloat<?> vector(int ordinal)
+        {
+            return source.vector(ordinal);
+        }
+    }
+
+    /** A name that is taken is an error, and the file of that name is not ours. */
+    @Test
+    public void testFilesThatExistStay() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(300, NVQ_DIMENSION, 1);
+        ProductQuantization quantization = quantization(source, false);
+        VectorSegment segment = write(store, source);
+        Codebook codebook = store.newCodebook(quantization, 1, 300);
+        store.change().add(segment).add(codebook).commit();
+        for (String name : List.of("log-3", "codebook-4.copy", "tokens-5", "codes-6"))
+            Files.write(directory(1).resolve(name), new byte[1]);
+        TreeSet<String> names = names(directory(1));
+        for (ThrowingCallable call : List.<ThrowingCallable>of(() -> store.newLog(VectorLog.Kind.RECENT), () -> store.newCodebook(quantization, 2, 300),
+                                                               () -> write(store, source), () -> store.newCodes(segment, codebook)))
+        {
+            assertThatThrownBy(call).isInstanceOf(FileAlreadyExistsException.class);
+            assertThat(names(directory(1))).isEqualTo(names);
+        }
+        store.close();
+    }
+
+    /** The replay fills the recent graph, which needs changes of the store when it is full. */
+    @Test
+    public void testChangesDuringAReplay() throws Exception
+    {
+        VectorStoreFiles store = create();
+        Source source = source(3, NVQ_DIMENSION, 1);
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(log).commit();
+        append(log, source);
+        store.close();
+
+        VectorStoreFiles reopened = open();
+        VectorLog found = onlyLog(reopened);
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try
+        {
+            found.replay((record, position) -> {
+                assertThatThrownBy(() -> found.replay(null)).isInstanceOf(IllegalStateException.class);
+                Future<?> change = thread.submit(() -> {
+                    reopened.change().add(reopened.newLog(VectorLog.Kind.RECENT)).commit();
+                    assertThatThrownBy(() -> reopened.change().remove(found, 0).commit())
+                    .isInstanceOf(IllegalStateException.class).hasMessageContaining("was not replayed");
+                    return null;
+                });
+                try
+                {
+                    change.get(30, TimeUnit.SECONDS);
+                }
+                catch (Exception e)
+                {
+                    throw new AssertionError("The change waits for the replay", e);
+                }
+            });
+        }
+        finally
+        {
+            thread.shutdown();
+        }
+        assertThat(files(reopened).logs()).hasSize(4);
+        append(found, source(1, NVQ_DIMENSION, 1000));
+        assertThat(found.scan(found.length(), (record, position) -> {}).records).isEqualTo(4);
+        reopened.close();
+    }
+
+    /** A compaction replaces the segment while its vectors are encoded. */
+    @Test
+    public void testNewCodesForASegmentThatIsGone() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(300, NVQ_DIMENSION, 1);
+        Codebook codebook = store.newCodebook(quantization(source, false), 1, 300);
+        store.change().add(codebook).add(write(store, source)).commit();
+        FileSet searched = store.acquire();
+        VectorSegment old = searched.segments().get(0);
+        VectorSegment encoded = store.newCodes(old, codebook);
+        store.change().add(write(store, source)).remove(old.number()).commit();
+        FileSet compacted = files(store);
+        assertThatThrownBy(() -> store.change().add(encoded).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("segment 2, which");
+        assertThatThrownBy(() -> store.change().add(encoded).remove(old.number()).commit())
+        .isInstanceOf(IllegalArgumentException.class);
+        assertThat(files(store)).isSameAs(compacted);
+        encoded.release();
+        searched.release();
+        assertHolds(only(store), source);
+
+        // whatever the reason, a file that is going to be deleted is not added
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        log.directory.delete(log.paths());
+        assertThatThrownBy(() -> store.change().add(log).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("are being deleted");
+        log.release();
+        store.close();
+    }
+
+    @Test
+    public void testWhatIsLostStaysLost() throws IOException
+    {
+        VectorStoreFiles store = create();
+        VectorSegment segment = write(store, source(20, NVQ_DIMENSION, 1));
+        IOException lost = new IOException("lost");
+        segment.fail(FileState.LOST, lost);
+        segment.fail(FileState.REBUILDABLE, new IOException("damaged"));
+        assertThat(segment.state()).isEqualTo(FileState.LOST);
+        assertThat(segment.failure()).isSameAs(lost);
+        segment.release();
+        store.close();
+    }
+
     /** What is appended while a freeze writes its segment is not lost with the log. */
     @Test
     public void testLogWithRecordsThatWereNotTaken() throws IOException
@@ -1078,6 +1270,7 @@ public class VectorStoreFilesTest
         Path copy = folder.getRoot().toPath().resolve("copy");
         Path target = Files.createDirectories(copy.resolve(NONCE).resolve("1"));
         ExecutorService thread = Executors.newSingleThreadExecutor();
+        ExecutorService writer = Executors.newSingleThreadExecutor();
         try
         {
             List<Future<?>> change = new ArrayList<>();
@@ -1092,12 +1285,30 @@ public class VectorStoreFilesTest
                 for (VectorLog copied : files.logs())
                     Files.write(target.resolve(copied.path().getFileName()), Arrays.copyOf(Files.readAllBytes(copied.path()), (int) copied.syncedLength()));
                 assertThat(files(store)).isSameAs(files);
+                for (ThrowingCallable call : List.<ThrowingCallable>of(() -> store.change().commit(), store::close, () -> store.whileUnchanged(null)))
+                    assertThatThrownBy(call).isInstanceOf(IllegalStateException.class).hasMessageContaining("needs it unchanged");
+                // who does not change the files does not wait
+                Future<?> others = writer.submit(() -> {
+                    assertThat(store.failure()).isNull();
+                    store.newLog(VectorLog.Kind.RECENT).release();
+                    return null;
+                });
+                try
+                {
+                    others.get(30, TimeUnit.SECONDS);
+                }
+                catch (Exception e)
+                {
+                    throw new AssertionError("A new log waits for the copy", e);
+                }
+                assertThat(change.get(0).isDone()).isFalse();
             });
             change.get(0).get();
         }
         finally
         {
             thread.shutdown();
+            writer.shutdown();
         }
         assertThat(names(directory(1))).hasSize(2);
         store.close();

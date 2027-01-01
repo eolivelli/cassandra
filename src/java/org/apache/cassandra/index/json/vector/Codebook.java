@@ -19,6 +19,7 @@ import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.zip.CRC32C;
 import javax.annotation.Nullable;
@@ -113,18 +114,19 @@ public final class Codebook extends SharedFiles
         return quantization;
     }
 
-    /** Writes and syncs both copies. */
+    /** Writes and syncs both copies. After a failure no file is left. */
     static Codebook write(StoreDirectory directory, long number, ProductQuantization quantization, long training,
                           long trainedVectors) throws IOException
     {
-        List<Path> copies = directory.copies(Kind.CODEBOOK, number);
+        List<Path> created = new ArrayList<>();
         try
         {
             FileSum file = null;
-            for (Path copy : copies)
+            for (Path copy : directory.copies(Kind.CODEBOOK, number))
             {
                 try (VectorFileWriter out = new VectorFileWriter(copy, Kind.CODEBOOK, directory.id, number))
                 {
+                    created.add(copy);
                     quantization.write(out, JVECTOR_FORMAT);
                     file = out.finish();
                 }
@@ -135,7 +137,7 @@ public final class Codebook extends SharedFiles
         }
         catch (IOException | RuntimeException | Error e)
         {
-            directory.delete(copies);
+            directory.deleteNew(created);
             throw e;
         }
     }
