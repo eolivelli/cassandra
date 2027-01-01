@@ -1578,6 +1578,7 @@ What happens in the base table without telling the index:
 | `set [<table>] <setting> <value>` | the form with a table is not built yet. Changes a runtime setting on this node, `skip_validation` included; with three arguments the first is the table, and the value is the override of a setting marked *override* ([section 20](09-OPERATIONS.md)). `--reset` in place of the value removes the override; without a table it puts back the value the node started with (yaml or default), which the node keeps beside the one in force. An override whose name the release does not know is kept and ignored, with a warning |
 | `get [<setting>]`, `get <table>` | prints every setting, or one, with its value and where it comes from (default, yaml, runtime, override); the form with a table is not built yet |
 | `forcemerge <table>` | expunges deletions shard by shard (`forceMergeDeletes`); needs room for one shard |
+| `wait_for_vectors [--timeout <duration>] [<table>]` | returns when the vector stores of this node have no work left, as the metric `VectorWorkPending` says: scans, bulk logs, freezes, merges, liveness passes, vectors to be added again, the insert queue. For a benchmark, or before a node is compared with another. It prints what it waits for, a merge that is due but cannot run (disk space, vectors that are held) with the reason. After the timeout, 1 hour by default, it ends with an error. A vector in the recent graph is not work left |
 | `verify <table>` | checks the checksums of every segment, those of the vector stores included, and repeats the liveness pass of [section 14.2](07-SEARCH.md) |
 
 - `upgrade_format` comes with the release that brings a second format ([section 19.4](09-OPERATIONS.md)).
@@ -1596,7 +1597,7 @@ What happens in the base table without telling the index:
 | `json_index_generations` | …, `generation` | `state`, `format`, `path_indexes`, `shards`, `progress` |
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |
 | `json_index_pending` | …, `target`, `entry` | `source` (an sstable, or null), `ranges`, `mode`, `cause`, `report`, `since` |
-| `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `graph_nodes`, `dead_percent` (of the vectors), `dead_nodes_percent`, `queue`, `bulk_log_vectors` |
+| `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `graph_nodes`, `dead_percent` (of the vectors), `dead_nodes_percent`, `queue`, `bulk_log_vectors`, `disk_bytes` (the files of running merges included), `freeze_bytes` and `merge_bytes` (written since the node started), `merges_running`, `work_pending` (as `VectorWorkPending`, 0 when all is done) |
 | `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited`, `pattern_terms` (read so far for the patterns, [sections 5.6, 5.7](03-CQL.md)) |
 
 - The index size is part of `tablestats`.
