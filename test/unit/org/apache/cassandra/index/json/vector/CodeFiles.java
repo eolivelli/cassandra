@@ -50,7 +50,8 @@ final class CodeFiles
             ByteSequence<?> code = vectors.get(i);
             if (buffer.remaining() < code.length())
                 drain(buffer, file);
-            buffer.put((byte[]) code.get(), code.offset(), code.length());
+            for (int b = 0; b < code.length(); b++)
+                buffer.put(code.get(b));
         }
         drain(buffer, file);
     }
