@@ -46,6 +46,7 @@ import org.apache.cassandra.index.json.fault.CrashKind;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
+import org.apache.cassandra.index.json.fault.FileDamage;
 import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 
@@ -236,6 +237,44 @@ public class VectorStoreCrashTest
         assertThat(checked).hasSizeGreaterThan(50);
     }
 
+    /** New names, the listing of damaged vectors, and a copy of the ids that is written again. */
+    @Test
+    public void testRepairs() throws IOException
+    {
+        Source source = source(40, SMALL_DIMENSION, 1);
+        try (Fault ignored = crashBeforeEveryOperation())
+        {
+            VectorStoreFiles[] stored = new VectorStoreFiles[1];
+            change("1:", () -> stored[0] = VectorStoreFiles.create(stores, options(SMALL_DIMENSION), 1));
+            VectorStoreFiles store = stored[0];
+            VectorSegment segment = segment(store, source);
+            change("1: segment 1", () -> store.change().add(segment).commit());
+
+            VectorSegment named = store.newNames(segment, id -> {
+                int ordinal = source.ordinal(id);
+                return ordinal == 7 ? null : new VectorNames.Name(source.tokens[ordinal], source.keys[ordinal]);
+            });
+            change("1: segment 1 with names 2 without [7]",
+                   () -> store.change().remove(segment.number()).add(named).commit());
+
+            // as damage that one read has found
+            named.noteDamaged(12);
+            VectorSegment without = store.withoutDamaged(named);
+            change("1: segment 1 with names 2 without [7, 12]",
+                   () -> store.change().remove(named.number()).add(without).commit());
+
+            for (String copy : List.of("ids-1", "ids-1.copy"))
+            {
+                FileDamage.flip(store.directory().resolve(copy), 50, 1);
+                assertThat(without.verify()).isEqualTo(FileState.READY);
+            }
+            store.close();
+            open(2).close();
+        }
+        assertThat(images).isGreaterThan(150);
+        assertThat(checked).hasSizeGreaterThan(40);
+    }
+
     /** The name of the new version is not known to be durable: a later change, or the next process, ends the doubt. */
     @Test
     public void testChangesThatFailHalfWay() throws IOException
@@ -349,6 +388,19 @@ public class VectorStoreCrashTest
         }
     }
 
+    private static void assertHoldsOthers(VectorSegment segment, Source source) throws IOException
+    {
+        VectorSource read = segment.newSource();
+        for (int i = 0; i < source.size(); i++)
+        {
+            assertThat(read.id(i)).isEqualTo(source.ids[i]);
+            if (segment.isAbsent(i))
+                continue;
+            assertThat(read.key(i)).isEqualTo(source.keys[i]);
+            assertThat(read.stored(i)).isEqualTo(source.stored(i));
+        }
+    }
+
     private String describe(VectorStoreFiles store) throws IOException
     {
         if (store == null)
@@ -363,8 +415,14 @@ public class VectorStoreCrashTest
         for (VectorSegment segment : found.segments())
         {
             assertThat(segment.verify()).isEqualTo(FileState.READY);
-            assertHolds(segment, sources.get(segment.number()));
-            files.add(" segment " + segment.number() + (segment.codes() == null ? "" : " with codes " + segment.entry.codesNumber));
+            OrdinalSet absent = segment.entry.damaged.with(segment.entry.unnamed);
+            if (absent.isEmpty())
+                assertHolds(segment, sources.get(segment.number()));
+            else
+                assertHoldsOthers(segment, sources.get(segment.number()));
+            files.add(" segment " + segment.number() + (segment.codes() == null ? "" : " with codes " + segment.entry.codesNumber)
+                      + (segment.entry.namesNumber == segment.number() ? "" : " with names " + segment.entry.namesNumber)
+                      + (absent.isEmpty() ? "" : " without " + absent));
         }
         for (VectorLog log : found.logs())
         {
