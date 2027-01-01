@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
@@ -68,8 +69,7 @@ final class GraphFile implements AutoCloseable
     final long vectorsOffset;
     final long vectorsLength;
     private final ReaderSupplier supplier;
-
-    private final int blockBytes;
+    private final boolean isWithoutCache;
 
     GraphFile(Path path) throws IOException
     {
@@ -85,8 +85,8 @@ final class GraphFile implements AutoCloseable
         graph = OnDiskGraphIndex.load(supplier);
         channel = FileChannel.open(path, StandardOpenOption.READ);
         records = withoutCache ? FileChannel.open(path, StandardOpenOption.READ, ExtendedOpenOption.DIRECT) : channel;
-        blockBytes = withoutCache ? PAGE_BYTES : 1;
-        layout = new RecordLayout(graph, FeatureId.NVQ_VECTORS);
+        isWithoutCache = withoutCache;
+        layout = RecordLayout.of(graph);
         vectorsOffset = ((SeparatedVectors) graph.getFeatures().get(FeatureId.SEPARATED_VECTORS)).getOffset();
         vectorsLength = graph.getIdUpperBound() * (long) graph.getDimension() * Float.BYTES;
     }
@@ -149,6 +149,32 @@ final class GraphFile implements AutoCloseable
     }
 
     /**
+     * Reads whole pages of a file that is open for direct reads.
+     */
+    private static final class DirectReader extends RecordReader
+    {
+        private final ByteBuffer pages;
+
+        DirectReader(FileChannel file, RecordLayout layout, int kept)
+        {
+            super(file, layout, kept);
+            // a record can begin at the end of a page
+            pages = ByteBuffer.allocateDirect((layout.recordBytes / PAGE_BYTES + 3) * PAGE_BYTES).alignedSlice(PAGE_BYTES);
+        }
+
+        @Override
+        void read(FileChannel file, ByteBuffer record, long position) throws IOException
+        {
+            int inPage = (int) (position % PAGE_BYTES);
+            int end = inPage + record.remaining();
+            pages.clear().limit((end + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES);
+            VectorFiles.readFully(file, pages, position - inPage);
+            pages.position(inPage).limit(end);
+            record.put(pages);
+        }
+    }
+
+    /**
      * Searches of one thread.
      */
     final class Searcher implements AutoCloseable
@@ -170,7 +196,8 @@ final class GraphFile implements AutoCloseable
          */
         Searcher(int beam, LongSupplier clock, GraphSearcher pooled)
         {
-            reader = new RecordReader(records, layout, beam + beam / 4, blockBytes);
+            int kept = beam + beam / 4;
+            reader = isWithoutCache ? new DirectReader(records, layout, kept) : new RecordReader(records, layout, kept);
             graphView = graph.new View(reader);
             view = new BoundedView(graphView, clock);
             searcher = pooled == null ? new ViewSearcher(view) : pooled;

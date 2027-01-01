@@ -13,52 +13,46 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.ByteOrder;
 import java.nio.channels.FileChannel;
 
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 /**
- * The full vectors of a segment, one after the other by ordinal, from an offset in a file. Each is read with one
- * positional read. The offset is that of our manifest: no header of the file is read.
- * <p>
- * For one thread.
+ * Reads vectors of a file, each with one positional read. The components are floats, big endian. For one thread.
  */
-final class FullVectors
+public final class VectorReader
 {
     private final FileChannel file;
-    private final long offset;
     private final float[] values;
     private final VectorFloat<?> vector;
     private final ByteBuffer buffer;
 
-    /**
-     * @param length in bytes, of all the vectors
-     */
-    FullVectors(FileChannel file, long offset, long length, int dimension) throws IOException
+    VectorReader(FileChannel file, int dimension)
     {
-        if (length % (dimension * (long) Float.BYTES) != 0 || offset + length > file.size())
-            throw new IOException("No vectors of dimension " + dimension + " in " + length + " bytes at " + offset);
         this.file = file;
-        this.offset = offset;
         this.values = new float[dimension];
         this.vector = VectorizationProvider.getInstance().getVectorTypeSupport().createFloatVector(values);
-        this.buffer = ByteBuffer.allocateDirect(dimension * Float.BYTES).order(ByteOrder.BIG_ENDIAN);
+        this.buffer = ByteBuffer.allocateDirect(dimension * Float.BYTES);
     }
 
-    /** @return the vector, valid until the next call */
-    VectorFloat<?> read(int ordinal) throws IOException
+    /** @return the vector at a position of the file, valid until the next call */
+    public VectorFloat<?> readAt(long position) throws IOException
     {
         buffer.clear();
-        RecordReader.readAt(file, buffer, offset + ordinal * (long) buffer.capacity());
-        buffer.flip();
-        buffer.asFloatBuffer().get(values);
+        VectorFiles.readFully(file, buffer, position);
+        return decode(buffer);
+    }
+
+    /** @return the vector at the start of the bytes, valid until the next call */
+    VectorFloat<?> decode(ByteBuffer bytes)
+    {
+        bytes.position(0);
+        bytes.asFloatBuffer().get(values);
         return vector;
     }
 }

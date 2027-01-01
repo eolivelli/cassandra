@@ -1,0 +1,191 @@
+/*
+ * Copyright IBM Corp.
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ * http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+package org.apache.cassandra.index.json.vector;
+
+import java.io.IOException;
+import java.nio.channels.FileChannel;
+import java.nio.file.Path;
+import java.util.BitSet;
+
+/**
+ * The vectors of a segment that share a graph node. All numbers are big endian and have four bytes:
+ * <pre>
+ * the number of the lists, L, and of the entries of all of them, E
+ * L ordinals, ascending: the node of each list
+ * L ends: where the entries of each list end, the first list beginning at 0
+ * E entries: the ordinals of the vectors of the lists; the highest bit is set for the first of each run
+ * E - L ordinals, ascending: the vectors without a node of their own
+ * E - L numbers: the list of each of them
+ * </pre>
+ * They take 12 bytes for each vector without a node, and 12 for each list. A run is a part of a list whose vectors have
+ * the same bytes, in the order of token then key bytes.
+ */
+public final class SharedNodes
+{
+    private static final long NODES_START = VectorFileHeader.BYTES + 2L * Integer.BYTES;
+
+    private final MappedFile file;
+    private final int lists;
+    private final int entries;
+    private final long endsStart;
+    private final long entriesStart;
+    private final long withoutNodeStart;
+    private final long listsStart;
+
+    private SharedNodes(MappedFile file, int lists, int entries)
+    {
+        this.file = file;
+        this.lists = lists;
+        this.entries = entries;
+        this.endsStart = NODES_START + lists * (long) Integer.BYTES;
+        this.entriesStart = endsStart + lists * (long) Integer.BYTES;
+        this.withoutNodeStart = entriesStart + entries * (long) Integer.BYTES;
+        this.listsStart = withoutNodeStart + (entries - lists) * (long) Integer.BYTES;
+    }
+
+    static void write(VectorFileWriter out, SharedNodeLists shared) throws IOException
+    {
+        int lists = shared.nodes.size();
+        int entries = shared.entries.size();
+        out.writeInt(lists);
+        out.writeInt(entries);
+        for (int i = 0; i < lists; i++)
+            out.writeInt(shared.nodes.getInt(i));
+        for (int i = 0; i < lists; i++)
+            out.writeInt(shared.ends.getInt(i));
+        int[] listOf = new int[shared.highest() + 1];
+        int list = 0;
+        for (int i = 0; i < entries; i++)
+        {
+            if (i == shared.ends.getInt(list))
+                list++;
+            int entry = shared.entries.getInt(i);
+            out.writeInt(entry);
+            listOf[entry & ~SharedNodeLists.RUN] = list;
+        }
+        BitSet withoutNode = shared.withoutNode();
+        for (int i = withoutNode.nextSetBit(0); i >= 0; i = withoutNode.nextSetBit(i + 1))
+            out.writeInt(i);
+        for (int i = withoutNode.nextSetBit(0); i >= 0; i = withoutNode.nextSetBit(i + 1))
+            out.writeInt(listOf[i]);
+    }
+
+    /** The checksum of the file must have been checked. */
+    static SharedNodes open(FileChannel channel, Path path) throws IOException
+    {
+        MappedFile file = new MappedFile(channel);
+        try
+        {
+            if (file.length() < NODES_START)
+                throw new CorruptVectorFileException(path + " ends before its first list");
+            int lists = file.getInt(VectorFileHeader.BYTES);
+            int entries = file.getInt(VectorFileHeader.BYTES + Integer.BYTES);
+            if (lists <= 0 || entries < 2L * lists || file.length() != NODES_START + 3L * entries * Integer.BYTES)
+                throw new CorruptVectorFileException(path + " has " + file.length() + " bytes, which are not " + lists
+                                                     + " lists with " + entries + " entries");
+            return new SharedNodes(file, lists, entries);
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            file.close();
+            throw e;
+        }
+    }
+
+    MappedFile file()
+    {
+        return file;
+    }
+
+    /** @return the number of nodes that several vectors share, each of which has a list */
+    public int lists()
+    {
+        return lists;
+    }
+
+    /** @return the number of vectors without a node of their own */
+    public int vectorsWithoutNode()
+    {
+        return entries - lists;
+    }
+
+    /** @return the ordinal of the vector that has the node of the list */
+    public int node(int list)
+    {
+        return number(NODES_START, list);
+    }
+
+    /** @return the first entry of the list */
+    public int start(int list)
+    {
+        return list == 0 ? 0 : number(endsStart, list - 1);
+    }
+
+    /** @return the entry after the last one of the list */
+    public int end(int list)
+    {
+        return number(endsStart, list);
+    }
+
+    /** @return the ordinal of the vector of the entry */
+    public int ordinal(int entry)
+    {
+        return number(entriesStart, entry) & ~SharedNodeLists.RUN;
+    }
+
+    /** @return whether the bytes of the vector are others than those of the one before it, or it is the first of a list */
+    public boolean startsRun(int entry)
+    {
+        return number(entriesStart, entry) < 0;
+    }
+
+    /** @return the list of the node, -1 when only its own vector has it */
+    public int listOfNode(int node)
+    {
+        return find(NODES_START, lists, node);
+    }
+
+    /** @return the node of a vector without one of its own, the ordinal itself for every other vector */
+    public int nodeOf(int ordinal)
+    {
+        int index = find(withoutNodeStart, entries - lists, ordinal);
+        return index < 0 ? ordinal : node(number(listsStart, index));
+    }
+
+    private int number(long start, int index)
+    {
+        return file.getInt(start + index * (long) Integer.BYTES);
+    }
+
+    /** @return the index of the number in an ascending part of the file, -1 when it is absent */
+    private int find(long start, int count, int value)
+    {
+        int low = 0;
+        int high = count - 1;
+        while (low <= high)
+        {
+            int middle = low + high >>> 1;
+            int found = number(start, middle);
+            if (found == value)
+                return middle;
+            if (found < value)
+                low = middle + 1;
+            else
+                high = middle - 1;
+        }
+        return -1;
+    }
+}

@@ -64,7 +64,9 @@ import static org.apache.cassandra.index.json.vector.VectorData.COSINE;
  * Measures the parts of a vector store that its design only calculates. Not a test: the numbers are those of the machine
  * and of the vectors given.
  * <pre>
- * java -Xmx6g --add-modules jdk.incubator.vector -cp ... org.apache.cassandra.index.json.vector.VectorMeasurements \
+ * java -Xmx6g --add-modules jdk.incubator.vector --add-exports java.base/sun.nio.ch=ALL-UNNAMED \
+ *      --add-exports java.base/jdk.internal.ref=ALL-UNNAMED -cp ... \
+ *      org.apache.cassandra.index.json.vector.VectorMeasurements \
  *      codes|compactions|identical|groups|limits|placements|first|entry|copies|near|almost|nearest|find|rebuild|live \
  *      [directory [dimension [vectors [threads [base.fvecs queries.fvecs]]]]]
  * </pre>
@@ -251,8 +253,8 @@ public final class VectorMeasurements
         print("  %s: %d bytes a code, model %d KB of heap, %d KB in a file", name, codeBytes, pq.ramBytesUsed() >> 10,
               pq.compressorSize() >> 10);
         FileChannel file = create("codes-" + codeBytes);
-        MappedCodes.write(codes, file);
-        return new Code(name, codes, MappedCodes.cosine(pq, file), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes),
+        CodeFiles.write(codes, file);
+        return new Code(name, codes, CodeFiles.cosine(pq, file), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes),
                         file);
     }
 
@@ -264,10 +266,10 @@ public final class VectorMeasurements
                                          AsymmetricHashing.HEADER_BITS + dimensions * bits, 1, bits, pool));
         ASHVectors codes = timed(name + " encoding", vectors.length, () -> ash.encodeAll(VectorData.values(vectors), pool));
         FileChannel file = create("codes-ash");
-        MappedCodes.write(codes, file);
+        CodeFiles.write(codes, file);
         print("  %s: %d bytes a code (%d in the file of the prototype), model %d KB of heap, %d KB in a file", name,
               codes.getCompressedSize(), file.size() / vectors.length, ash.ramBytesUsed() >> 10, ash.compressorSize() >> 10);
-        return new Code(name, codes, MappedCodes.cosine(ash, file), BuildScoreProvider.ashBuildScoreProvider(codes), file);
+        return new Code(name, codes, CodeFiles.cosine(ash, file), BuildScoreProvider.ashBuildScoreProvider(codes), file);
     }
 
     private void codes() throws Exception
@@ -543,8 +545,8 @@ public final class VectorMeasurements
             PQVectors codes = pq.encodeAll(VectorData.values(vectors), pool);
             try (FileChannel codesFile = create("codes-identical"))
             {
-                MappedCodes.write(codes, codesFile);
-                MappedCodes mapped = MappedCodes.cosine(pq, codesFile);
+                CodeFiles.write(codes, codesFile);
+                MappedCodes mapped = CodeFiles.cosine(pq, codesFile);
                 ImmutableGraphIndex graph = timed("graph", count, () ->
                     VectorData.build(BuildScoreProvider.pqBuildScoreProvider(COSINE, codes), vectors, pool));
                 reachable(graph, group);

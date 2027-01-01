@@ -13,10 +13,8 @@
  * See the License for the specific language governing permissions and
  * limitations under the License.
  */
-
 package org.apache.cassandra.index.json.vector;
 
-import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
@@ -26,22 +24,22 @@ import org.agrona.collections.Long2LongHashMap;
 
 import io.github.jbellis.jvector.disk.RandomAccessReader;
 
+import org.apache.cassandra.io.util.FileUtils;
+
 /**
- * Reads a graph file as a search does: the first seek into the record of a node reads the whole record, with one
- * positional read, and what jvector then reads of the record comes from the buffer. The last records stay, so that the
- * nodes found can be scored again at the end of the walk without another read. A record begins with the number of its
- * node, which is checked.
+ * Reads a graph file as a search does, for a jvector {@code View}: the first seek into the record of a node reads the
+ * whole record, with one positional read, and what jvector then reads of the record comes from the buffer. The last
+ * records stay, so that the nodes found can be scored again at the end of the walk without another read. A record begins
+ * with the number of its node, which is checked.
  * <p>
  * For one thread.
  */
-final class RecordReader implements RandomAccessReader
+public class RecordReader implements RandomAccessReader
 {
     private static final long ABSENT = Long.MIN_VALUE;
 
     private final FileChannel file;
     private final RecordLayout layout;
-    /** The reads begin and end at a multiple of it: 1, or the pages of a file that is read without the page cache. */
-    private final int blockBytes;
     /** One record in each, the oldest replaced first. */
     private final ByteBuffer[] records;
     private final long[] nodes;
@@ -53,19 +51,12 @@ final class RecordReader implements RandomAccessReader
     private long currentStart;
     private long reads;
 
-    RecordReader(FileChannel file, RecordLayout layout, int kept)
-    {
-        this(file, layout, kept, 1);
-    }
-
     /**
      * @param kept the records that stay in memory
-     * @param blockBytes a power of two
      */
-    RecordReader(FileChannel file, RecordLayout layout, int kept, int blockBytes)
+    RecordReader(FileChannel file, RecordLayout layout, int kept)
     {
         this.file = file;
-        this.blockBytes = blockBytes;
         this.layout = layout;
         this.records = new ByteBuffer[kept];
         this.nodes = new long[kept];
@@ -73,19 +64,19 @@ final class RecordReader implements RandomAccessReader
     }
 
     /** @return the positional reads of the file since the start */
-    long reads()
+    public long reads()
     {
         return reads;
     }
 
     /** @return whether a seek into the record of the node reads nothing */
-    boolean has(long node)
+    public boolean has(long node)
     {
         return places.get(node) != ABSENT;
     }
 
     /** Forgets the records, as at the end of a search. */
-    void clear()
+    public void clear()
     {
         places.clear();
         Arrays.fill(nodes, ABSENT);
@@ -96,59 +87,41 @@ final class RecordReader implements RandomAccessReader
     @Override
     public void seek(long position) throws IOException
     {
-        long node = layout.nodeAt(position);
+        long node = layout.ordinalAt(position);
         if (node < 0)
             throw new IOException("Position " + position + " is outside the records");
         long start = layout.start(node);
-        long firstByte = start & -blockBytes;
-        int inBlocks = (int) (start - firstByte);
-        long place = places.get(node);
-        if (place == ABSENT)
-        {
-            place = next;
-            next = (next + 1) % records.length;
-            if (nodes[(int) place] != ABSENT)
-                places.remove(nodes[(int) place]);
-            nodes[(int) place] = ABSENT;
-            if (records[(int) place] == null)
-                records[(int) place] = allocate();
-            ByteBuffer record = records[(int) place];
-            record.clear();
-            record.limit(inBlocks + layout.recordBytes + blockBytes - 1 & -blockBytes);
-            readAt(file, record, firstByte);
-            reads++;
-            if (record.getInt(inBlocks) != node)
-                throw new IOException("The record of node " + node + " is that of " + record.getInt(inBlocks));
-            nodes[(int) place] = node;
-            places.put(node, place);
-        }
-        current = records[(int) place];
-        currentStart = firstByte;
-        current.position((int) (position - currentStart));
+        long known = places.get(node);
+        int place = known == ABSENT ? load(node, start) : (int) known;
+        current = records[place];
+        currentStart = start;
+        current.position((int) (position - start));
     }
 
-    private ByteBuffer allocate()
+    /** @return the place of the record, which replaces the oldest one */
+    private int load(long node, long start) throws IOException
     {
-        if (blockBytes == 1)
-            return ByteBuffer.allocateDirect(layout.recordBytes);
-        // a record can begin at the end of a block
-        int bytes = layout.recordBytes + 2 * blockBytes & -blockBytes;
-        return ByteBuffer.allocateDirect(bytes + blockBytes).alignedSlice(blockBytes);
+        int place = next;
+        next = (next + 1) % records.length;
+        if (nodes[place] != ABSENT)
+            places.remove(nodes[place]);
+        nodes[place] = ABSENT;
+        if (records[place] == null)
+            records[place] = ByteBuffer.allocateDirect(layout.recordBytes);
+        ByteBuffer record = records[place];
+        record.clear();
+        read(file, record, start);
+        reads++;
+        RecordLayout.checkNode(record.getInt(0), node);
+        nodes[place] = node;
+        places.put(node, place);
+        return place;
     }
 
-    /**
-     * Fills the rest of the buffer. A file gives fewer bytes than asked only at its end or for very large buffers, so
-     * the loop runs once.
-     */
-    static void readAt(FileChannel file, ByteBuffer buffer, long position) throws IOException
+    /** Fills the buffer. */
+    void read(FileChannel file, ByteBuffer record, long position) throws IOException
     {
-        while (buffer.hasRemaining())
-        {
-            int read = file.read(buffer, position);
-            if (read < 0)
-                throw new EOFException();
-            position += read;
-        }
+        VectorFiles.readFully(file, record, position);
     }
 
     @Override
@@ -221,6 +194,12 @@ final class RecordReader implements RandomAccessReader
     public void close()
     {
         clear();
+        for (int i = 0; i < records.length; i++)
+        {
+            if (records[i] != null)
+                FileUtils.clean(records[i]);
+            records[i] = null;
+        }
     }
 
     @Override

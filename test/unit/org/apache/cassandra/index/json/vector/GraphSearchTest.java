@@ -89,8 +89,8 @@ public class GraphSearchTest
         GraphFile.write(path, heapGraph, VectorData.values(vectors));
         file = new GraphFile(path);
         pqFile = create("pq");
-        MappedCodes.write(pqVectors, pqFile);
-        pqCodes = MappedCodes.cosine(pq, pqFile);
+        CodeFiles.write(pqVectors, pqFile);
+        pqCodes = CodeFiles.cosine(pq, pqFile);
     }
 
     private static FileChannel create(String name) throws IOException
@@ -131,8 +131,8 @@ public class GraphSearchTest
             ASHVectors ashVectors = ash.encodeAll(VectorData.values(vectors), pool);
             try (FileChannel ashFile = create("ash-" + bits))
             {
-                MappedCodes.write(ashVectors, ashFile);
-                assertSameScores(ashVectors, MappedCodes.cosine(ash, ashFile), 1e-5f);
+                CodeFiles.write(ashVectors, ashFile);
+                assertSameScores(ashVectors, CodeFiles.cosine(ash, ashFile), 1e-5f);
             }
         }
     }

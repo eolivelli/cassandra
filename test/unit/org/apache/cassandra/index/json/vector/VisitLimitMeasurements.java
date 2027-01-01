@@ -608,8 +608,8 @@ final class VisitLimitMeasurements
             PQVectors encoded = pq.encodeAll(VectorData.values(some), data.pool);
             try (FileChannel file = data.create("codes-copies"))
             {
-                MappedCodes.write(encoded, file);
-                MappedCodes codes = MappedCodes.cosine(pq, file);
+                CodeFiles.write(encoded, file);
+                MappedCodes codes = CodeFiles.cosine(pq, file);
                 for (int round = 0; round < rounds; round++)
                 {
                     long start = System.nanoTime();
@@ -618,7 +618,7 @@ final class VisitLimitMeasurements
                     int sameVector = 0;
                     for (int i = 0; i < data.count; i++)
                     {
-                        Integer node = first.putIfAbsent(codes.hash(i), i);
+                        Integer node = first.putIfAbsent(CodeFiles.hash(codes, i), i);
                         if (node == null)
                             continue;
                         sameCode++;
@@ -888,11 +888,11 @@ final class VisitLimitMeasurements
             ProductQuantization pq = data.trainPq(vectors, data.dimension / 4);
             PQVectors encoded = pq.encodeAll(VectorData.values(vectors), data.pool);
             codesFile = data.create("codes-limits");
-            MappedCodes.write(encoded, codesFile);
-            codes = MappedCodes.cosine(pq, codesFile);
+            CodeFiles.write(encoded, codesFile);
+            codes = CodeFiles.cosine(pq, codesFile);
             Set<Long> seen = new HashSet<>();
             int[] order = inserted != null ? inserted
-                                           : IntStream.range(0, vectors.length).filter(i -> seen.add(codes.hash(i))).toArray();
+                                           : IntStream.range(0, vectors.length).filter(i -> seen.add(CodeFiles.hash(codes, i))).toArray();
             nodes = new FixedBitSet(vectors.length);
             for (int ordinal : order)
                 nodes.set(ordinal);
@@ -952,7 +952,7 @@ final class VisitLimitMeasurements
                 searcher.view.enterAt(entry);
             full = graph.file.fullVectors();
             if (rule.fewCopies)
-                searcher.view.limitCopies(graph.codes::hash, MAX_COPIES);
+                searcher.view.limitCopies(node -> CodeFiles.hash(graph.codes, node), MAX_COPIES);
         }
 
         /** @return how many of the nearest are found */
