@@ -48,7 +48,9 @@ import org.apache.cassandra.config.DatabaseDescriptor;
 import org.apache.cassandra.config.JsonIndexOptions;
 import org.apache.cassandra.cql3.CQLTester;
 import org.apache.cassandra.db.ColumnFamilyStore;
+import org.apache.cassandra.db.DecoratedKey;
 import org.apache.cassandra.db.WriteOptions;
+import org.apache.cassandra.db.marshal.Int32Type;
 import org.apache.cassandra.db.partitions.PartitionUpdate;
 import org.apache.cassandra.index.Index;
 import org.apache.cassandra.index.Index;
@@ -481,12 +483,14 @@ public class JsonIndexMetricsTest extends CQLTester
         // the admission counts the replicas of the key: this node must be in the ring
         requireNetwork();
         String table = createTable("CREATE TABLE %s (k int PRIMARY KEY, doc text)");
-        ShardQueue queue = createIndex().lifecycle().shards().queues().queues().get(0);
+        // the shards are several on a machine with enough processors: the pressure is the one on the shard of the key
+        DecoratedKey key = getCurrentColumnFamilyStore().decorateKey(Int32Type.instance.decompose(2));
+        ShardQueue queue = createIndex().lifecycle().shards().queues().queueOf(key);
         Meter refused = (Meter) metric("WritesRefusedByCoordinator", table);
         int mark = settings().admission_high_mark;
         queue.setPressureFloor(mark - 1);
         assertThat(gauge("Pressure", table)).isEqualTo(mark - 1);
-        executeNet("INSERT INTO %s (k, doc) VALUES (1, '{}')");
+        executeNet("INSERT INTO %s (k, doc) VALUES (2, '{}')");
         assertThat(refused.getCount()).isZero();
 
         queue.setPressureFloor(mark);
