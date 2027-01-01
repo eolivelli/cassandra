@@ -24,6 +24,9 @@ import java.util.List;
 import java.util.zip.CRC32C;
 import javax.annotation.Nullable;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.index.json.engine.Bytes;
@@ -50,6 +53,8 @@ import org.apache.cassandra.utils.SyncUtil;
  */
 public final class VectorLog extends SharedFiles
 {
+    private static final Logger logger = LoggerFactory.getLogger(VectorLog.class);
+
     public enum Kind
     {
         /** The vectors of a recent graph. */
@@ -117,9 +122,15 @@ public final class VectorLog extends SharedFiles
         public final long damagedBytes;
         /** The bytes after the last good record. */
         public final long tailBytes;
+        /**
+         * Records among these bytes that are complete and damaged. A write that a crash interrupted can leave some, and so
+         * can a disk that damages what was synced: the last records are then lost.
+         */
+        public final long damagedTailRecords;
 
-        private Scan(long records, long damagedRecords, long damagedBytes, long tailBytes)
+        private Scan(long records, long damagedRecords, long damagedBytes, long tailBytes, long damagedTailRecords)
         {
+            this.damagedTailRecords = damagedTailRecords;
             this.records = records;
             this.damagedRecords = damagedRecords;
             this.damagedBytes = damagedBytes;
@@ -144,9 +155,11 @@ public final class VectorLog extends SharedFiles
         }
     }
 
-    private static final int HEAD_CHECKED_BYTES = Short.BYTES + 2 * Long.BYTES;
+    static final int HEAD_CHECKED_BYTES = Short.BYTES + 2 * Long.BYTES;
     static final int HEAD_BYTES = HEAD_CHECKED_BYTES + Integer.BYTES;
     private static final int SEARCH_BUFFER_BYTES = 1 << 20;
+    private static final long SEARCH_REPORT_BYTES = 1L << 30;
+    private static final byte[] ZEROS = new byte[HEAD_CHECKED_BYTES];
 
     final Entry entry;
     private final Path path;
@@ -456,15 +469,30 @@ public final class VectorLog extends SharedFiles
     /** @return the position of the next intact record, -1 when there is none */
     private long findRecord(long position, long end) throws IOException
     {
+        long nextReport = position + SEARCH_REPORT_BYTES;
         while (end - position >= recordBytes(0))
         {
-            ByteBuffer bytes = readAt(position, (int) Math.min(SEARCH_BUFFER_BYTES, end - position));
-            int last = bytes.capacity() - HEAD_BYTES;
+            if (position >= nextReport)
+            {
+                logger.info("No intact record of {} up to {} of {} bytes", path, position, end);
+                nextReport += SEARCH_REPORT_BYTES;
+            }
+            ByteBuffer buffer = readAt(position, (int) Math.min(SEARCH_BUFFER_BYTES, end - position));
+            byte[] bytes = buffer.array();
+            int last = bytes.length - HEAD_BYTES;
+            int window = 0;
+            int start = 0;
             for (int i = 0; i <= last; i++)
             {
-                if (isHead(bytes.array(), i, position + i)
-                    && readRecord(ByteBuffer.wrap(bytes.array(), i, HEAD_BYTES).slice(), position + i, end) != null)
-                    return position + i;
+                // as isHead, without reading all the bytes of the head at each position
+                long at = position + i;
+                int low = (int) at & 0xFF;
+                if (i == 0 || low == 0)
+                    start = checksum(at - low, ZEROS, 0, HEAD_CHECKED_BYTES);
+                window = i == 0 ? SlidingChecksum.of(bytes, 0) : SlidingChecksum.slide(window, bytes, i);
+                if ((start ^ SlidingChecksum.before(low) ^ window) == buffer.getInt(i + HEAD_CHECKED_BYTES)
+                    && readRecord(ByteBuffer.wrap(bytes, i, HEAD_BYTES).slice(), at, end) != null)
+                    return at;
             }
             position += last + 1;
         }
@@ -524,7 +552,7 @@ public final class VectorLog extends SharedFiles
             }
             position += bytes;
         }
-        return new Scan(records, damagedBeforeEnd, damagedBytesBeforeEnd, end - goodEnd);
+        return new Scan(records, damagedBeforeEnd, damagedBytesBeforeEnd, end - goodEnd, damaged - damagedBeforeEnd);
     }
 
     /**
@@ -549,6 +577,9 @@ public final class VectorLog extends SharedFiles
         {
             long length = reads.size();
             Scan scan = scanTo(length, consumer);
+            if (scan.damagedRecords > 0 || scan.damagedBytes > 0 || scan.damagedTailRecords > 0)
+                logger.warn("{} has {} intact records. Before the last of them {} bytes are damaged, and {} damaged records are"
+                            + " cut behind it", path, scan.records, scan.damagedBytes, scan.damagedTailRecords);
             cut(length - scan.tailBytes, scan.tailBytes > 0);
             return scan;
         }

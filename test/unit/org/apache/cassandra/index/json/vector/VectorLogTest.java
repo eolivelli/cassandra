@@ -16,6 +16,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
+import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.FileSystems;
 import java.nio.file.Files;
@@ -24,9 +25,11 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.Random;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
+import java.util.zip.CRC32C;
 
 import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.AfterClass;
@@ -308,6 +311,9 @@ public class VectorLogTest
         assertThat(replay.damagedRecords).isZero();
         assertThat(replay.damagedBytes).isZero();
         assertThat(replay.tailBytes).isEqualTo(end - start);
+        // and it is reported, as it may have been synced
+        assertThat(replay.damagedTailRecords).isOne();
+        assertThat(replayed(source, 2).damagedTailRecords).isZero();
     }
 
     /** The next intact record is far behind: after the longest key, damaged records and the end of a buffer. */
@@ -335,6 +341,34 @@ public class VectorLogTest
         assertThat(replay.damagedBytes).isEqualTo(positions.get(39) - positions.get(10));
         assertThat(replay.tailBytes).isZero();
         damaged.release();
+    }
+
+    /** The checksum that is computed while the bytes pass is that of a record at each position. */
+    @Test
+    public void testSlidingChecksum()
+    {
+        byte[] bytes = new byte[2000];
+        new Random(1).nextBytes(bytes);
+        for (long position : new long[]{ 0, 70, (1L << 32) - 1000, Long.MAX_VALUE - 5000 })
+        {
+            int window = 0;
+            for (int i = 0; i + SlidingChecksum.BYTES <= bytes.length; i++)
+            {
+                window = i == 0 ? SlidingChecksum.of(bytes, 0) : SlidingChecksum.slide(window, bytes, i);
+                long at = position + i;
+                int low = (int) at & 0xFF;
+                assertThat(checksum(at - low, new byte[SlidingChecksum.BYTES], 0) ^ SlidingChecksum.before(low) ^ window)
+                .isEqualTo(checksum(at, bytes, i));
+            }
+        }
+    }
+
+    private static int checksum(long position, byte[] bytes, int offset)
+    {
+        CRC32C crc = new CRC32C();
+        crc.update(ByteBuffer.allocate(Integer.BYTES + Long.BYTES).putInt(77).putLong(position).array());
+        crc.update(bytes, offset, SlidingChecksum.BYTES);
+        return (int) crc.getValue();
     }
 
     /** A freeze reads the records that the log had at one moment, while others are appended. */
