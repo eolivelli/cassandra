@@ -572,7 +572,7 @@ names. Rows H are owner decisions; rows K record the choices that complete them.
 | K8 | Empty filters (`{}`, `$and: []`, `$or: []`) are simplified away by the parser, and the filter objects of one expression are limited by a setting of their own, `max_filter_objects`. Section [5.2](03-CQL.md). |
 | K9 | Several vectors per document (P15) will use new field names, a minor change of the format: nothing is reserved for them now. Section [4.6](02-DOCUMENT-MODEL.md). |
 | K10 | The latency target of vector search holds at half of the maximum query rate and without a filter; the maximum rate is published separately. Refines N65. Section [14.2](07-SEARCH.md). |
-| K11 | `vector_compaction_dead_percent` stays 20, with the rate it allows: about 500 to 1,000 changed vectors per second. Section [14.2](07-SEARCH.md). |
+| K11 | `vector_compaction_dead_percent` stays 20, with the rate it allows, about 330 changed vectors per second at 1,536 dimensions. Section [14.2](07-SEARCH.md). |
 | K12 | Reference deployment B runs 16 indexer threads on 32 cores: a tuning rule for wide documents that holds whatever the default of H3 becomes. Refines N71. Section [18.1](08-SCALABILITY.md). |
 | K13 | The slow query log stays as it is: it prints the name of the index and never the expression. Replaces a part of N78. Section [21](09-OPERATIONS.md). |
 | K14 | The audit log records a statement that did not parse or was not valid in full, as today: cutting it would change the audit of other workloads. Section [21](09-OPERATIONS.md). |

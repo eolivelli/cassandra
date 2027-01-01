@@ -358,7 +358,7 @@ Every limit and budget is configurable, except the constants listed near the end
 | `vector_compaction_space` | 1/16 of the heap | restart | graph compaction by rebuild, bulk segments of builds, codebook training; a quarter reserved for small tiers |
 | `vector_max_segment_vectors` | what `vector_compaction_space` allows: 3/4 of it / (387 bytes + `code_bytes`) | restart | the setting can only lower it. 2.0 million at 1,536 dimensions with a 31 GB heap |
 | `vector_code_training_vectors` | 64,000 | restart | |
-| `vector_compaction_dead_percent` | 20 | runtime | at 20, about 500 to 1,000 changed vectors per second and node with 8 build threads; a higher value costs fewer rebuilds and more segments, locked codes and disk ([section 14.2](07-SEARCH.md)) |
+| `vector_compaction_dead_percent` | 20 | runtime | at 20, about 330 changed vectors per second and node of 1,536 dimensions with 8 build threads (calculated from a laptop); a higher value costs fewer rebuilds and more segments, locked codes and disk ([section 14.2](07-SEARCH.md)) |
 | `vector_build_threads` | cores / 2, at least 2, at most 16 | runtime | graph insertion and compaction, at a lower priority than indexing |
 | `vector_search_threads` | 4 × cores, at most 128 | restart | sized for I/O; when nothing is cached these threads, not the CPU, set the maximum query rate |
 | `vector_filter_space` | 1/64 of the heap | restart | filters and liveness passes, node-wide: runs of ids, ordinals, bitmaps of one bit per stored vector |

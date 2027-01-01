@@ -157,10 +157,12 @@ queries per second and the latency:
 | Locked in memory: codes and ids, with 20% dead vectors | 60 GB: needs 192 GB of RAM with a 31 GB heap and the default `vector_codes_space` | 31 GB: fits 128 GB of RAM |
 | Other per-vector data in the page cache | 6 GB | 3 GB |
 | Graph segments, at most 2 million vectors each with a 31 GB heap | 90 | 48 |
-| Build of all the graphs | 4–9 hours | 2–4 hours |
-| New vectors sustained, 8 build threads | 1,000–2,000/s | the same |
-| Changed vectors sustained: each one also leaves a dead one in a full segment, about 4 more constructions at `vector_compaction_dead_percent` 20 | 500–1,000/s | the same |
+| Build of all the graphs | about 13 hours | about 6.5 hours |
+| New vectors sustained, 8 build threads | 700/s | the same |
+| Changed vectors sustained: each one also leaves a dead one in a full segment, about 4 more constructions at `vector_compaction_dead_percent` 20 | 330/s | the same |
 
+- The build and the two rates are calculated from a construction measured on a laptop, and are to be measured on a
+  server.
 - These come on top of the document index: size the memory of such a node for both.
 - A node with **one data directory** (striped disks) is recommended for a table where vectors dominate: each directory
   has its own store, so more directories mean more and smaller graph segments to search.

@@ -610,7 +610,7 @@ A nested container enters as its own hash, so the hashes of all the containers o
 | `x:<n>` | the token |
 | `xp:<n>` | the position of the path in the `path` option, from 0, 2 bytes, ‖ the token. The position is fixed because the option is frozen, and unlike a path it cannot run into the token |
 | `g:<n>:p` | the UTF-8 bytes of three consecutive code points of the whole string, of the value or of a direct string element, its end counting as a last code point `FE`; `FF` when grams of one of these strings are missing. How many are written is not part of the format ([section 5.6](03-CQL.md)) |
-| `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector"; `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
+| `_vord:<n>`, `_vvh:<n>` | the vector id as a `long` (boot counter in the high 24 bits, sequence in the other 40), or -1 for "no vector": about 3 to 3.5 bytes per document in a segment, calculated, and 6 when it also has -1 or ids of two boot counters (prototype 7.12); `H8` of the 4-byte `float` bits of each component in order, as a `long` ([section 14.2](07-SEARCH.md)) |
 
 **Terms of `_any` below an array.** The positions are not in the hash but at the end of the term, so that the terms of
 one value at every position are neighbours in the dictionary: a condition on some element of an array is one seek per
