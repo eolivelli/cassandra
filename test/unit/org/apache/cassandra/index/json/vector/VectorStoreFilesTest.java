@@ -965,6 +965,33 @@ public class VectorStoreFilesTest
         reopened.close();
     }
 
+    /** The log of a recent graph is written while segments come and go. */
+    @Test
+    public void testChangeDoesNotWaitForALogThatStays() throws Exception
+    {
+        VectorStoreFiles store = create();
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(log).commit();
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try
+        {
+            // as an append and a sync have it
+            synchronized (log)
+            {
+                thread.submit(() -> {
+                    store.change().add(write(store, source(3, NVQ_DIMENSION, 1))).commit();
+                    return null;
+                }).get(30, TimeUnit.SECONDS);
+            }
+        }
+        finally
+        {
+            thread.shutdown();
+        }
+        assertThat(files(store).segments()).hasSize(1);
+        store.close();
+    }
+
     /** A compaction replaces the segment while its vectors are encoded. */
     @Test
     public void testNewCodesForASegmentThatIsGone() throws IOException
