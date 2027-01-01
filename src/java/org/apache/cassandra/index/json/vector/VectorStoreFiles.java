@@ -453,6 +453,9 @@ public final class VectorStoreFiles implements Closeable
         private final List<VectorLog> addedLogs = new ArrayList<>();
         private final List<Codebook> addedCodebooks = new ArrayList<>();
         private final Set<Long> removed = new HashSet<>();
+        /** By log that is removed, the length up to which its records were taken. */
+        private final Map<VectorLog, Long> takenLogs = new IdentityHashMap<>();
+        private final List<VectorLog> lostLogs = new ArrayList<>();
         private boolean isEverythingRemoved;
 
         private Change()
@@ -477,14 +480,36 @@ public final class VectorStoreFiles implements Closeable
             return this;
         }
 
-        /** @param number that of a segment, a log or a codebook */
+        /** @param number that of a segment or a codebook */
         public Change remove(long number)
         {
             removed.add(number);
             return this;
         }
 
-        /** Removes everything that the manifest has when the change is committed. */
+        /**
+         * Removes a log whose records are in what the change adds, or are not wanted. When it has others, which were
+         * appended since, {@link #commit} throws a {@link RecordsNotTakenException}, and the log stays as it was.
+         *
+         * @param takenLength the {@link VectorLog#length} up to which the log was read
+         */
+        public Change remove(VectorLog log, long takenLength)
+        {
+            takenLogs.put(log, takenLength);
+            return this;
+        }
+
+        /**
+         * Removes a log that is {@link FileState#LOST}, or that is given up while it is {@link FileState#UNREADABLE}, and
+         * its records with it.
+         */
+        public Change removeLost(VectorLog log)
+        {
+            lostLogs.add(log);
+            return this;
+        }
+
+        /** Removes everything that the manifest has when the change is committed, with the records of every log. */
         public Change removeAll()
         {
             isEverythingRemoved = true;
@@ -504,6 +529,7 @@ public final class VectorStoreFiles implements Closeable
          * what was added is gone: the store has its own. The logs that are removed take no record from the start of the
          * method on, unless it fails before the change can be durable.
          *
+         * @throws RecordsNotTakenException when a log that is removed has more records than were taken
          * @throws IOException when the change is not made, and can be tried again. When {@link VectorStoreFiles#failure}
          * gives the same exception it is not known whether a restart will find it. The files of both versions stay, and
          * the logs that only one of them has take no record, until a later change succeeds. What this change adds can be
@@ -545,6 +571,14 @@ public final class VectorStoreFiles implements Closeable
         Map<Long, VectorSegment> segments = new TreeMap<>();
         Map<Long, VectorLog> logs = new TreeMap<>();
         Set<Long> missing = new HashSet<>(change.removed);
+        Set<VectorLog> removedLogs = Collections.newSetFromMap(new IdentityHashMap<>());
+        removedLogs.addAll(change.takenLogs.keySet());
+        for (VectorLog log : change.lostLogs)
+        {
+            if (log.state() == FileState.READY)
+                throw new IllegalArgumentException(log.path() + " is not lost");
+            removedLogs.add(log);
+        }
         for (Codebook codebook : current.codebooks())
         {
             if (!missing.remove(codebook.number()) && !change.isEverythingRemoved)
@@ -557,9 +591,13 @@ public final class VectorStoreFiles implements Closeable
         }
         for (VectorLog log : current.logs())
         {
-            if (!missing.remove(log.number()) && !change.isEverythingRemoved)
+            if (missing.contains(log.number()))
+                throw new IllegalArgumentException(log.path() + " is removed without the length that was taken from it");
+            if (!removedLogs.remove(log) && !change.isEverythingRemoved)
                 logs.put(log.number(), log);
         }
+        for (VectorLog log : removedLogs)
+            missing.add(log.number());
         if (!missing.isEmpty())
             throw new IllegalArgumentException("The vector store " + directory.path + " has no files " + missing);
         for (Codebook codebook : change.addedCodebooks)
@@ -594,6 +632,18 @@ public final class VectorStoreFiles implements Closeable
         return manifest;
     }
 
+    /** Called when the logs take no more records. */
+    private static void checkTaken(Map<VectorLog, Long> takenLogs) throws RecordsNotTakenException
+    {
+        for (Map.Entry<VectorLog, Long> taken : takenLogs.entrySet())
+        {
+            VectorLog log = taken.getKey();
+            if (log.length() != taken.getValue())
+                throw new RecordsNotTakenException(log.path() + " has " + log.length() + " bytes, and "
+                                                   + taken.getValue() + " were taken");
+        }
+    }
+
     private synchronized void commit(Change change) throws IOException
     {
         checkUsable();
@@ -611,6 +661,7 @@ public final class VectorStoreFiles implements Closeable
                     stopped.add(log);
                 }
             }
+            checkTaken(change.takenLogs);
             writeCopies(directory, next.manifest);
         }
         catch (IOException | RuntimeException | Error e)

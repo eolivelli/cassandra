@@ -45,8 +45,8 @@ import org.apache.cassandra.utils.SyncUtil;
  * checksums with a probability of 2^-64 at each position: behind a damaged record the next one is found in them.
  * <p>
  * Records are taken only while a restart is sure to find the file: from the change that adds it to the one that removes
- * it. The latter stops them before it writes the manifest; whoever makes it takes care that what the log has then is in
- * another file. A thread that is interrupted in {@link #append} or {@link #sync} makes them fail for good.
+ * it. The latter stops them before it writes the manifest, and is refused when there are more than were taken from the
+ * log: so all of them are in the log or in what replaces it, whichever a restart finds. A thread that is interrupted in {@link #append} or {@link #sync} makes them fail for good.
  */
 public final class VectorLog extends SharedFiles
 {
@@ -246,16 +246,30 @@ public final class VectorLog extends SharedFiles
         return path;
     }
 
-    /** @return the bytes up to the end of the last record */
+    /**
+     * @return the bytes up to the end of the last record
+     * @throws IllegalStateException when the log was not replayed, so that nobody knows
+     */
     public long length()
     {
+        checkReplayed();
         return written;
     }
 
-    /** @return the bytes that a crash leaves */
+    /**
+     * @return the bytes that a crash leaves
+     * @throws IllegalStateException when the log was not replayed
+     */
     public long syncedLength()
     {
+        checkReplayed();
         return synced;
+    }
+
+    private void checkReplayed()
+    {
+        if (!isReplayed)
+            throw new IllegalStateException(path + " was not replayed, and is " + state());
     }
 
     private void checkOpen()
@@ -264,21 +278,13 @@ public final class VectorLog extends SharedFiles
             throw new IllegalStateException(path + " is " + (failure() == null ? "closed" : state()));
     }
 
-    private void checkListed() throws IOException
+    private void checkUsable()
     {
         checkOpen();
         ReadFile.checkNotInterrupted();
-        switch (listing())
-        {
-            case LISTED:
-                break;
-            case NEW:
-                throw new IllegalStateException(path + " is not in the manifest yet");
-            default:
-                throw new LogNotWritableException(path + " takes no record any more: a restart may not find it", null);
-        }
-        if (!isReplayed)
-            throw new IllegalStateException(path + " was not replayed");
+        if (listing() == Listing.NEW)
+            throw new IllegalStateException(path + " is not in the manifest yet");
+        checkReplayed();
     }
 
     /**
@@ -292,7 +298,9 @@ public final class VectorLog extends SharedFiles
         if (vector.length() != dimension || key.length() > SegmentKeys.MAX_KEY_BYTES)
             throw new IllegalArgumentException("A vector of dimension " + vector.length() + " with a key of " + key.length()
                                                + " bytes cannot be in a log of dimension " + dimension);
-        checkListed();
+        checkUsable();
+        if (listing() != Listing.LISTED)
+            throw new LogNotWritableException(path + " takes no record any more: a restart may not find it", null);
         IOException failure = writeFailure != null ? writeFailure : syncFailure;
         if (failure != null)
             throw new LogNotWritableException(path + " is not written any more after a failure", failure);
@@ -325,15 +333,14 @@ public final class VectorLog extends SharedFiles
 
     /**
      * Makes every record appended before the call durable, also after a failed write of a later one. Callers that come at
-     * the same time share a sync.
-     *
-     * @throws LogNotWritableException when a change removes the log, or a restart may not find it
+     * the same time share a sync. Nothing is left to do once the log is removed, and while a change is in doubt the
+     * records are needed in case a restart finds the log.
      */
     public void sync() throws IOException
     {
-        checkListed();
+        checkUsable();
         long wanted = written;
-        if (synced >= wanted)
+        if (synced >= wanted || listing() == Listing.REMOVED)
             return;
         synchronized (syncLock)
         {
@@ -462,13 +469,13 @@ public final class VectorLog extends SharedFiles
     /**
      * Gives the intact records up to a length to the consumer, and changes nothing. Others can append meanwhile.
      *
-     * @param end a {@link #length} that the log had
+     * @param end a {@link #length} that the log had: what a {@link VectorStoreFiles.Change} that removes the log is told
      */
     public Scan scan(long end, Consumer consumer) throws IOException
     {
         checkOpen();
-        if (!isReplayed || end < VectorFileHeader.BYTES || end > written)
-            throw new IllegalArgumentException(path + " has " + written + " bytes of records, or was not replayed: " + end);
+        if (end < VectorFileHeader.BYTES || end > length())
+            throw new IllegalArgumentException(path + " has " + written + " bytes, not " + end);
         return scanTo(end, consumer);
     }
 

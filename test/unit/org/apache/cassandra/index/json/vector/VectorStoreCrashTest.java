@@ -173,7 +173,7 @@ public class VectorStoreCrashTest
             // a freeze, whose log is replaced, and the new log takes records
             VectorLog next = newLog(store, second);
             VectorSegment frozen = segment(store, first);
-            change("1: segment 3, log 2", () -> store.change().add(frozen).add(next).remove(log.number()).commit());
+            change("1: segment 3, log 2", () -> store.change().add(frozen).add(next).remove(log, log.length()).commit());
             appendAndSync(next, second);
 
             // a second segment, then a compaction
@@ -253,7 +253,7 @@ public class VectorStoreCrashTest
 
             VectorSegment frozen = segment(store, first);
             VectorLog next = newLog(store, second);
-            failHalfWay("1: segment 2, log 3", store.change().add(frozen).add(next).remove(log.number()));
+            failHalfWay("1: segment 2, log 3", store.change().add(frozen).add(next).remove(log, log.length()));
             // no record is acknowledged that only one of them has
             assertThatThrownBy(() -> append(log, first)).isInstanceOf(LogNotWritableException.class);
             assertThatThrownBy(() -> append(next, second)).isInstanceOf(LogNotWritableException.class);
@@ -262,7 +262,7 @@ public class VectorStoreCrashTest
             failHalfWay("1: segment 4, log 1", store.change().add(other));
             change("1: log 1", () -> store.change().commit());
             assertThatThrownBy(() -> append(next, second)).isInstanceOf(IllegalStateException.class);
-            change("1: segment 2, log 3", () -> store.change().add(frozen).add(next).remove(log.number()).commit());
+            change("1: segment 2, log 3", () -> store.change().add(frozen).add(next).remove(log, log.length()).commit());
             appendAndSync(next, second);
 
             // the process ends with a doubt, the next one starts, and then the machine crashes

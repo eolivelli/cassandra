@@ -18,8 +18,8 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 
 /**
- * A log takes no more records, and another one has to: a change removes it, a restart may not find it, or a write to it
- * has failed.
+ * A log takes no more records, and another one has to: a change removes it, a restart may not find it, or a write or a
+ * sync of it has failed.
  */
 public class LogNotWritableException extends IOException
 {

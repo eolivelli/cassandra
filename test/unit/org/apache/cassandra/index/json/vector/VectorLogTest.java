@@ -28,6 +28,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -181,7 +182,8 @@ public class VectorLogTest
         log.release();
         VectorLog reopened = open();
         assertThatThrownBy(() -> append(reopened, source)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> reopened.scan(reopened.length(), null)).isInstanceOf(IllegalArgumentException.class);
+        for (ThrowingCallable call : List.<ThrowingCallable>of(reopened::length, reopened::syncedLength, reopened::sync, () -> reopened.scan(VectorFileHeader.BYTES, null)))
+            assertThatThrownBy(call).isInstanceOf(IllegalStateException.class).hasMessageContaining("was not replayed");
         reopened.release();
     }
 
@@ -197,7 +199,6 @@ public class VectorLogTest
         {
             log.setListing(listing);
             assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class);
-            assertThatThrownBy(log::sync).isInstanceOf(LogNotWritableException.class);
             // who froze it still reads it
             assertThat(log.scan(log.length(), (record, position) -> {}).records).isEqualTo(2);
         }
@@ -205,6 +206,29 @@ public class VectorLogTest
         log.setListing(Listing.LISTED);
         append(log, source);
         log.sync();
+        log.release();
+    }
+
+    /** Whether a restart finds the log or what replaces it, what was acknowledged is there. */
+    @Test
+    public void testSyncWhileTheLogIsRemoved() throws IOException
+    {
+        Source source = source(2, DIMENSION, 1);
+        VectorLog log = create();
+        append(log, source);
+        // in doubt: the log may be what a restart finds
+        log.setListing(Listing.DOUBTFUL);
+        log.sync();
+        assertThat(log.syncedLength()).isEqualTo(log.length());
+        log.setListing(Listing.LISTED);
+        append(log, source);
+        // removed: what replaces it has the records, and no file is touched
+        log.setListing(Listing.REMOVED);
+        try (Fault unused = faults.failSyncs(file -> true).mayBeMissed())
+        {
+            log.sync();
+            assertThat(unused.hits()).isZero();
+        }
         log.release();
     }
 

@@ -213,7 +213,7 @@ public class VectorStoreFilesTest
         // a freeze
         VectorLog next = store.newLog(VectorLog.Kind.RECENT);
         log.sync();
-        store.change().add(write(store, first)).add(next).remove(log.number()).commit();
+        store.change().add(write(store, first)).add(next).remove(log, log.length()).commit();
         assertThat(log.tryAcquire()).isFalse();
         assertHolds(only(store), first);
         store.close();
@@ -582,7 +582,7 @@ public class VectorStoreFilesTest
         VectorStoreFiles all = store;
         assertThatThrownBy(() -> all.change().add(trained).add(repaired).commit())
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("the same number");
-        store.change().remove(damaged.number()).remove(lost.number()).remove(log.number()).remove(missing.number())
+        store.change().remove(damaged.number()).remove(lost.number()).removeLost(files(store).logs().get(0)).removeLost(files(store).logs().get(1))
              .remove(codebook.number()).add(trained).add(repaired).commit();
         assertThat(names(directory(1))).hasSize(2 + 2 + 5 + 4);
         store.close();
@@ -803,12 +803,68 @@ public class VectorStoreFilesTest
         // a log that would have been removed takes records again
         try (Fault ignored = faults.failSyncs(file -> file.endsWith(".copy.tmp")))
         {
-            assertThatThrownBy(() -> store.change().remove(log.number()).commit()).isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> store.change().remove(log, log.length()).commit()).isInstanceOf(IOException.class);
         }
         append(log, source(5, NVQ_DIMENSION, 1));
         log.sync();
-        store.change().remove(log.number()).commit();
+        store.change().remove(log, log.length()).commit();
         store.close();
+    }
+
+    /** What is appended while a freeze writes its segment is not lost with the log. */
+    @Test
+    public void testLogWithRecordsThatWereNotTaken() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(10, NVQ_DIMENSION, 1);
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(log).commit();
+        long empty = log.length();
+        append(log, source);
+        VectorSegment segment = write(store, source);
+        for (long taken : new long[]{ empty, log.length() - 1, log.length() + 1 })
+        {
+            assertThatThrownBy(() -> store.change().add(segment).remove(log, taken).commit())
+            .isInstanceOf(RecordsNotTakenException.class).hasMessageContaining("log-1 has " + log.length() + " bytes");
+            assertThat(store.failure()).isNull();
+            assertThat(files(store).all()).containsExactly(log);
+        }
+        assertThatThrownBy(() -> store.change().remove(log.number()).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("without the length");
+        assertThatThrownBy(() -> store.change().removeLost(log).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("is not lost");
+
+        // it takes records as before, and then all of them are taken
+        Source later = source(5, NVQ_DIMENSION, 1000);
+        append(log, later);
+        store.change().add(segment).add(write(store, later)).remove(log, log.length()).commit();
+        assertThat(files(store).logs()).isEmpty();
+        assertThatThrownBy(() -> store.change().remove(log, log.length()).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("has no files [1]");
+        store.close();
+    }
+
+    /** Nobody knows what it holds. */
+    @Test
+    public void testLogThatWasNotReplayedStays() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(3, NVQ_DIMENSION, 1);
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(log).commit();
+        long empty = log.length();
+        append(log, source);
+        log.sync();
+        store.close();
+
+        VectorStoreFiles reopened = open();
+        VectorLog found = onlyLog(reopened);
+        assertThatThrownBy(() -> reopened.change().remove(found, empty).commit())
+        .isInstanceOf(IllegalStateException.class).hasMessageContaining("was not replayed");
+        replay(found, source, 3);
+        append(found, source(1, NVQ_DIMENSION, 1000));
+        reopened.change().remove(found, found.length()).commit();
+        reopened.close();
     }
 
     /** After the rename nobody knows which manifest a restart finds: the files of both stay, and logs take nothing. */
@@ -830,13 +886,13 @@ public class VectorStoreFilesTest
             String synced = directory.toString();
             try (Fault ignored = faults.failSyncs(file -> file.equals(synced)))
             {
-                assertThatThrownBy(() -> store.change().add(segment).add(next).remove(log.number()).commit()).isInstanceOf(IOException.class);
+                assertThatThrownBy(() -> store.change().add(segment).add(next).remove(log, log.length()).commit()).isInstanceOf(IOException.class);
             }
             assertThat(store.failure()).isNotNull();
             assertThat(files(store).segments()).isEmpty();
             assertThat(files(store).logs()).containsExactly(log, kept);
             assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class);
-            assertThatThrownBy(log::sync).isInstanceOf(LogNotWritableException.class);
+            log.sync();
             assertThatThrownBy(() -> append(next, source)).isInstanceOf(LogNotWritableException.class);
             assertThatThrownBy(() -> store.whileUnchanged(files -> {})).isInstanceOf(IOException.class).hasMessageContaining("half-way");
             append(kept, source);
@@ -845,7 +901,7 @@ public class VectorStoreFilesTest
             {
                 case 0:
                     // the same change again
-                    store.change().add(segment).add(next).remove(log.number()).commit();
+                    store.change().add(segment).add(next).remove(log, log.length()).commit();
                     append(next, source);
                     assertHolds(only(store), source);
                     assertThat(names(directory)).doesNotContain("log-1", "manifest-2", "manifest-3").contains("manifest-4");
@@ -864,7 +920,7 @@ public class VectorStoreFilesTest
                     // added by a later one
                     store.change().commit();
                     assertThatThrownBy(() -> append(next, source)).isInstanceOf(IllegalStateException.class);
-                    store.change().add(segment).add(next).remove(log.number()).commit();
+                    store.change().add(segment).add(next).remove(log, log.length()).commit();
                     append(next, source);
                     break;
                 default:
@@ -914,7 +970,7 @@ public class VectorStoreFilesTest
         TreeSet<String> names;
         try (Fault ignored = faults.failSyncs(file -> file.endsWith(NONCE + "/1")))
         {
-            assertThatThrownBy(() -> store.change().remove(log.number()).commit()).isInstanceOf(IOException.class);
+            assertThatThrownBy(() -> store.change().remove(log, log.length()).commit()).isInstanceOf(IOException.class);
             store.close();
             names = names(directory(1));
             assertThatThrownBy(this::open).isInstanceOf(IOException.class);
@@ -986,7 +1042,7 @@ public class VectorStoreFilesTest
                 FileSet files = files(store);
                 if (files.segments().isEmpty())
                 {
-                    store.change().add(write(store, source)).remove(files.logs().get(0).number()).commit();
+                    store.change().add(write(store, source)).remove(files.logs().get(0), files.logs().get(0).length()).commit();
                     continue;
                 }
                 // as a bulk log that a change adds with its records
