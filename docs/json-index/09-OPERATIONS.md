@@ -355,8 +355,8 @@ Every limit and budget is configurable, except the constants listed near the end
 | `vector_recent_space` | 1/32 of the heap | restart | recent graphs of all vector indexes. A frozen one counts until the last view that has it is released; a freeze that waits for space releases the views kept for continuations. The largest is frozen when they pass half of it. 1/64 of it is for the ids replaced since the last commit of their shard ([section 14.2](07-SEARCH.md)) |
 | `vector_codes_space` | half of (physical memory − maximum heap) | restart | code and id files, and those of shared nodes, locked in memory, off heap; twice as much for each live vector when half of the stored ones are dead copies; beyond it files are mapped without a lock and an alert is raised; 0 disables locking |
 | `vector_insert_queue` | 5,000 vectors | restart | per store. It holds positions in the vector log, 32 bytes each, inside `vector_recent_space`; what limits it is the cost of scoring it in every search |
-| `vector_compaction_space` | 1/4 of the heap | restart | graph compaction by rebuild, bulk segments of builds, codebook training; a quarter reserved for small tiers. In use only while they run. The first setting to lower when the heap is short: half of it gives segments of half the size, and about twice as many to search |
-| `vector_max_segment_vectors` | what `vector_compaction_space` allows: 3/4 of it / (412 bytes + `code_bytes`) | restart | the setting can only lower it. With a 31 GB heap 12.3 million vectors at 384 dimensions, 10.3 million at 768, 7.8 million at 1,536 |
+| `vector_compaction_space` | 1/8 of the heap | restart | graph compaction by rebuild, bulk segments of builds, codebook training; a quarter reserved for small tiers. In use only while they run. The first setting to lower when the heap is short: half of it gives segments of half the size, and about twice as many to search. 1/4 suits a node with few documents beside its vectors, or smaller memtables: see the heap table below |
+| `vector_max_segment_vectors` | what `vector_compaction_space` allows: 3/4 of it / (412 bytes + `code_bytes`) | restart | the setting can only lower it. With a 31 GB heap 6.1 million vectors at 384 dimensions, 5.2 million at 768, 3.9 million at 1,536 |
 | `vector_code_training_vectors` | 64,000 | restart | |
 | `vector_compaction_dead_percent` | 20 | runtime | dead graph nodes of a segment that start its rebuild. At 20, about 330 changed vectors per second and node of 1,536 dimensions with 8 build threads (calculated from a laptop); a higher value costs fewer rebuilds and more segments, locked codes and disk ([section 14.2](07-SEARCH.md)) |
 | `vector_compaction_dead_ids_percent` | 50 | runtime | dead vectors of a segment that start its rebuild, those of live nodes included: it gives back the space of dead copies. The rebuild starts at the first of the two limits |
@@ -364,15 +364,15 @@ Every limit and budget is configurable, except the constants listed near the end
 | `vector_search_threads` | 4 × cores, at most 128 | restart | sized for I/O; when nothing is cached these threads, not the CPU, set the maximum query rate |
 | `vector_filter_space` | 1/64 of the heap | restart | filters and liveness passes, node-wide: runs of ids, ordinals, bitmaps of one bit per stored vector |
 | `vector_rerank_factor` | 1.0; 0.5 to 10 | runtime | multiplies the over-query of the beams and of the candidates, and the extra rows; `rerank_factor` in the expression multiplies it for one query |
-| `vector_extra_rows_percent` | 20; 0 to 200 | runtime | rows that the coordinator reads beyond the `LIMIT` of a vector search, at least 2 unless it is 0, to put them in the order of their exact similarity. 12 rows for `LIMIT 10` lost nothing in one measurement; chosen for the others ([section 14.2](07-SEARCH.md)) |
+| `vector_extra_rows_percent` | 20; 0 to 50 | runtime | rows that the coordinator reads beyond the `LIMIT` of a vector search, at least 2 unless it is 0, to put them in the order of their exact similarity. 12 rows for `LIMIT 10` lost nothing in one measurement; chosen for the others ([section 14.2](07-SEARCH.md)) |
 | `vector_segment_beam_min` | 64 | runtime | smallest beam per graph segment, in graph nodes. The default is chosen from benchmark runs at the recall of SAI, and can change before the release: in one graph of 1 million vectors the nearest one was found in 96.8% of the searches at 32 and in 99.3% at 64 |
-| `vector_native_space` | 1/32 of the heap | restart | native memory of the vector stores: the records kept by searches, the buffers of freezes and compactions. A search without room answers overloaded, a compaction waits. Mapped files are not in it |
-| `vector_stopped_scan_codes` | 16 million | runtime | codes that one request of a replica may score in the scans that follow walks stopped by their limit: about 2 full segments. Chosen, not measured. Each continuation has a new budget. Past it the client gets a warning that nearer rows may exist ([section 14.2](07-SEARCH.md)) |
+| `vector_native_space` | 1/16 of the heap | restart | native memory of the vector stores, outside the heap: the vectors of the recent graphs, the records kept by searches, the buffers of freezes and compactions. A search without room answers overloaded, a compaction waits. Mapped files are not in it |
+| `vector_stopped_scan_codes` | 16 million | runtime | codes that one request of a replica may score in the scans that follow walks stopped by their limit: about 4 full segments at 1,536 dimensions, 3 at 768 and 2.6 at 384. Chosen, not measured. Each continuation has a new budget. Past it the client gets a warning that nearer rows may exist ([section 14.2](07-SEARCH.md)) |
 | `vector_shared_node_reads` | to be set from prototype 7.12, S-1 | runtime | graph records that one search of a replica may read, beyond those of its walk, to choose among almost equal vectors that share a graph node. Past it that choice is approximate ([section 14.2](07-SEARCH.md)) |
 | `vector_filter_after_percent` | 25 | runtime | above this share of matches, search first and filter afterwards |
 | `vector_scan_cost_ratio` | 80 with codes in memory, 1 on disk | runtime | cost of a graph node read divided by that of a score: decides between scanning the matches and the graph, and stops a walk with a filter at the cost of the scan, which then runs |
 | `vector_max_visits` | 20,000 | runtime | graph nodes expanded per segment search. A walk that reaches it is followed by a scan of the codes of the segment, within `vector_stopped_scan_codes`; with `traversal_codes: disk` only when no more nodes than this are accepted, else the client gets a warning ([section 14.2](07-SEARCH.md)) |
-| `vector_request_visits` | 400,000 | runtime | graph nodes that one request of a replica expands in all its segments together, beside the first 1,000 of each. About 185 times an ordinary search. Chosen, not measured. Past it a walk is stopped as by `vector_max_visits`. Each continuation has a new budget ([section 14.2](07-SEARCH.md)) |
+| `vector_request_visits` | 400,000 | runtime | graph nodes that one request of a replica expands in all its segments together, beside the first 1,000 of each. About 100 times an ordinary search. Chosen, not measured. Past it a walk is stopped as by `vector_max_visits`. Each continuation has a new budget ([section 14.2](07-SEARCH.md)) |
 
 **Constants, not settings.** Every other limit that the text names. A constant that an operator turns out to need
 becomes a setting; adding one is not a change of format unless the last row names it.
@@ -391,7 +391,7 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Search protocol ([10.4](06-READ-PATH.md)) | 1.5 × the share with a floor of 32 entries, growth by 4; a term walk is abandoned at 4 × its estimate; 1,000 keys per stale-keys message; half of `search_merge_space` for the entries out of place of a sort; 1 KiB as the row size assumed by a coordinator without data of the table |
 | Remembered ranges ([10.6](06-READ-PATH.md)) | 10,000 per table |
 | Index options ([5.1](03-CQL.md)) | 64 sort paths per table: the bounds of `parse_space` were compared with documents of at most 64 sort paths ([6.3](04-WRITE-PATH.md)) |
-| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; reads of records for shared nodes in groups of 16; a freeze at 500,000 vectors in the log, or a quarter of a full segment when that is less; a scan of codes in parts of 1 million; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K; pages of 512 bytes in the versions of the live set; 1/64 of `vector_recent_space` for the ids replaced since the last commit; places for the views kept for the continuations of sorts by score: twice the sets of views used in the busiest of the last ten seconds, from 64 to 256, each until its statement ends; a similarity of 0.999 on the scale (1 + cosine) / 2, a cosine of 0.998, for two vectors of one code to share a graph node, and at most 8 nodes of its code that a vector is compared with; a freeze when the log has a quarter of the vectors of a full segment; a quarter of the cores, at least one, for the scans after stopped walks, in which a vector read from disk counts as 80 codes; 1,000 visits of each segment that the budget of the request does not count (these three chosen, not measured); 16 runs of a shared node searched for a token during a walk |
+| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; reads of records for shared nodes in groups of 16; a freeze at 500,000 vectors in the log, or a quarter of a full segment when that is less; a scan of codes in parts of 1 million; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K; pages of 512 bytes in the versions of the live set; 1/64 of `vector_recent_space` for the ids replaced since the last commit; places for the views kept for the continuations of sorts by score: twice the sets of views used in the busiest of the last ten seconds, from 64 to 256, each until its statement ends; a similarity of 0.999 on the scale (1 + cosine) / 2, a cosine of 0.998, for two vectors of one code to share a graph node, and at most 8 nodes of its code that a vector is compared with;  a quarter of the cores, at least one, for the scans after stopped walks, in which a vector read from disk counts as 80 codes; 1,000 visits of each segment that the budget of the request does not count (these three chosen, not measured); 16 runs of a shared node searched for a token during a walk |
 | Hybrid sort ([14.3](07-SEARCH.md)) | 50 candidates for each side by default; 60 in the fused value `1 / (60 + rank)` |
 | JSON ([4.3, 4.5](02-DOCUMENT-MODEL.md)) | 100 `_trunc` terms per document from the limits, besides one per path index; 1,000 levels of nesting in any JSON the index reads |
 | Part of the format ([4.7](02-DOCUMENT-MODEL.md), [5.5](03-CQL.md)) | the position gap of 100 between the elements of an analyzed array; the 8,192 bytes beyond which an analyzed token is dropped; the 255 characters beyond which a word is not stemmed; the 64 bytes up to which `_exists`, `_null` and `_trunc` hold the path |
@@ -405,16 +405,21 @@ becomes a setting; adding one is not a change of format unless the last row name
 | `search_space` + aggregations | 6.3% | 128 + 128 MB | 992 + 992 MB |
 | `filter_max_concurrent` × `filter_read_space`, 16 range reads | 6.3% at most; 3.2% of 31 GB | 256 MB | 1,024 MB |
 | **Index without vectors** | **27%; 24% of 31 GB** | 1.1 GB | 7.5 GB |
-| `vector_recent_space` + `vector_compaction_space` + `vector_filter_space` | 29.7% | 128 + 1,024 + 64 MB | 992 + 7,936 + 496 MB |
-| **Index with vectors** | **57%; 54% of 31 GB** | 2.3 GB | 16.7 GB |
+| `vector_recent_space` + `vector_compaction_space` + `vector_filter_space` | 17.2% | 128 + 512 + 64 MB | 992 + 3,968 + 496 MB |
+| **Index with vectors** | **44%; 41% of 31 GB** | 1.8 GB | 12.8 GB |
 | Memtables, at Cassandra's default | 25% | 1 GB | 7.8 GB |
-| **Sum** | **52%, 82% with vectors; 49%, 79% of 31 GB** | 2.1, 3.3 GB | 15.3, 24.5 GB |
+| **Sum of the budgets** | **52%, 69% with vectors; 49%, 66% of 31 GB** | 2.1, 2.8 GB | 15.3, 20.6 GB |
+| Reader state at its limit | 12.5% | 0.5 GB | 3.9 GB |
+| Cassandra's requests in flight | 10% | 0.4 GB | 3.1 GB |
+| **All at their limits** | **74%, 92% with vectors; 72%, 89% of 31 GB** | 3.0, 3.7 GB | 22.2, 27.5 GB |
 
-- **With a vector index the sum is high.** 7.75 of the 24.5 GB are `vector_compaction_space`, which is empty while no
-  segment is built, but a full segment takes 5.8 GB of it for about 50 minutes. With the reader state at its limit of
-  1/8 of the heap there is then less than a tenth left for everything else. Whether a node with both, many documents and
-  vectors, runs well with the defaults **is not measured**. What to do when it does not, in this order: lower
-  `vector_compaction_space`, then the memtables. A 31 GB heap is the most with short object references.
+- **With a vector index little is left.** The last row leaves 8 to 11% of the heap for everything that the next point
+  lists, and for the collector. What gives way first when it is not enough is the collector, with full pauses, and not a
+  budget. That all limits are reached at once is rare: `vector_compaction_space` is empty while no segment is built, and
+  a full segment takes 2.9 of its 3.9 GB for about 25 minutes.
+- **`vector_compaction_space` at 1/4 does not fit with the other defaults**: the last row would be 104%, and 101% of 31
+  GB. It fits with smaller memtables, or on a node whose reader state stays small, which has few documents beside its
+  vectors. It is measured on neither; row 11.13 of the [plan](IMPLEMENTATION-PLAN.md) measures both values.
 - Outside the budgets: reader state, live-document bitsets and the positions of the tombstones that the merge policy
   keeps, up to 1 bit per document, 125 MB per billion documents ([section 6.7](04-WRITE-PATH.md)), up to about 3 GB on
   the largest reference node while it builds a generation ([section 18.1](08-SCALABILITY.md)). When merges fall behind
@@ -426,14 +431,15 @@ becomes a setting; adding one is not a change of format unless the last row name
   defaults, at most 4.7 GB, the bound of their trees, with the limits at their maximum; the live set of the vector
   stores, one bit per stored vector, or up to two when vectors share graph nodes (20 to 40 MB for 125 million, [section
   14.2](07-SEARCH.md)); and Cassandra's own requests in flight (10%) and repair sessions (up to 6%).
-- **A startup check** adds the budgets, the memtables and the estimated reader state and bitsets of the shards it opens,
-  logs the sum, and warns when it is above 70% of the heap without `vector_compaction_space`, or above 90% with it: with
-  one limit of 70% every node with a vector index would warn at the defaults. It also warns when a JSON index exists and
-  the value of `memtable_flush_writers` is 1. It never refuses to start. It logs the effective backlog limit with the
-  `vm.max_map_count` it read, and again when the limit changes, and warns when even 10 does not fit: `JSON index: <n>
-  open shards do not fit in <maps | reader state>: <needed> needed, <budget> available. Raise vm.max_map_count (now
-  <value>) | the heap (now <value>), or drop an index`, with both budgets when neither is enough. The node starts, and
-  is not protected when all its shards fall behind ([section 6.7](04-WRITE-PATH.md)).
+- **A startup check** adds the budgets, the memtables, the **limit** of the reader state, which is low at the start and
+  grows later, and a tenth of the heap for Cassandra's requests, and logs the sum. It warns above 93% of the heap, just
+  over the defaults with a vector index, and names the settings that take most; above 100% it logs an error. It also
+  warns when a JSON index exists and the value of `memtable_flush_writers` is 1. It never refuses to start, since the
+  table must stay available. It logs the effective backlog limit with the `vm.max_map_count` it read, and again when the
+  limit changes, and warns when even 10 does not fit: `JSON index: <n> open shards do not fit in <maps | reader state>:
+  <needed> needed, <budget> available. Raise vm.max_map_count (now <value>) | the heap (now <value>), or drop an index`,
+  with both budgets when neither is enough. The node starts, and is not protected when all its shards fall behind
+  ([section 6.7](04-WRITE-PATH.md)).
 
 **Threads and effective values** on three machines:
 
@@ -449,7 +455,7 @@ becomes a setting; adding one is not a change of format unless the last row name
 | `min_free_space`, per directory | 5% of the disk, at least 2 GiB | 5%, from 20 to 100 GiB | 5%, from 80 to 100 GiB |
 | `search_merge_space`, `aggregation_space` per request | 32 MiB | 64 MiB | 64 MiB |
 | `filter_read_space` | 16 MiB | 64 MiB | 64 MiB |
-| Vectors per freeze, per segment (1,536 dimensions, one store per directory) | 10,000, 1 million | 78,000, 7.8 million | 20,000, 7.8 million |
+| Vectors per freeze, per segment (1,536 dimensions, one store per directory) | 10,000, 500,000 | 78,000, 3.9 million | 20,000, 3.9 million |
 | `vector_codes_space` | half of the RAM beside the heap | the same | the same |
 
 The pools without `vector_search_threads` can use every core at once, and compete with Cassandra's reads and
@@ -470,7 +476,7 @@ What an operator has to know, in one place; the runbook is written with the rele
 | Topic | Rule |
 | :--- | :--- |
 | Density | up to 1 billion documents per node with every query shape; the sizing rule is in [section 18.1](08-SCALABILITY.md) |
-| Disk headroom | on each data directory: twice the shard being split (up to 160 GiB each) + `max_segment_size` × `merge_threads` + sstable compaction + the sstables kept while pending (at most `build_threads` × `build_window_bytes`) + the sstables that a build of the whole table reads and that are compacted meanwhile, up to a copy of the table, also after a restart that builds an index again + 2 × `min_free_space`, below which builds pause. On a node that builds a generation: a second copy of the Lucene side (checked before the build starts; a build that runs out of space pauses). Vector stores, 2.5 KB for each vector of 1,536 dimensions: 1.4 × the live vectors, at least 1.25 × and two full segments (40 GB), or 2.25 × with many copies of few vectors ([section 14.2](07-SEARCH.md)), which covers dead vectors, logs and compaction outputs beside their inputs. Each retained snapshot that includes the index: up to a full copy of it |
+| Disk headroom | on each data directory: twice the shard being split (up to 160 GiB each) + `max_segment_size` × `merge_threads` + sstable compaction + the sstables kept while pending (at most `build_threads` × `build_window_bytes`) + the sstables that a build of the whole table reads and that are compacted meanwhile, up to a copy of the table, also after a restart that builds an index again + 2 × `min_free_space`, below which builds pause. On a node that builds a generation: a second copy of the Lucene side (checked before the build starts; a build that runs out of space pauses). Vector stores, 2.5 KB for each vector of 1,536 dimensions: 1.4 × the live vectors, at least 1.25 × and two full segments (20 GB), or 2.25 × with many copies of few vectors ([section 14.2](07-SEARCH.md)), which covers dead vectors, logs and compaction outputs beside their inputs. Each retained snapshot that includes the index: up to a full copy of it |
 | Memory | about 100 bytes of page cache per document for keys and versions, out of RAM − heap − `memtable_offheap_space` − `file_cache_size` − locked vector codes, beside what sstables need ([section 18.1](08-SCALABILITY.md)); heap as section 20. `RLIMIT_MEMLOCK` unlimited: a limit is shared with the lock of the JVM at startup, which takes the whole virtual size of the process, so with a limit either the JVM is not locked or the vector codes may not fit. The packages set it in `limits.d`, which systemd units ignore: set `LimitMEMLOCK=infinity` there. Vector searches use direct memory: 20 MB with 64 threads, 72 MB with `traversal_codes: disk`, inside `vector_native_space`. The bloom filters of the segments being written use native memory: about 107 MB per 5 GiB segment, at most (`merge_threads` − 1) × 107 MB + 5 MB for the merges ([section 6.7](04-WRITE-PATH.md)) |
 | JDK with vectors | 22, with which the vector indexes are measured. They work on 21 without the native kernels, and on 17 and 11 with scalar code: several times the CPU for graphs and searches, and a warning in the log ([section 14.2](07-SEARCH.md)) |
 | Before the first JSON index | (1) `storage_compatibility_mode` at `UPGRADING` or `NONE` on every node: the shipped `cassandra.yaml` says `HCD_1`, with which `CREATE INDEX` is rejected. It is a rolling restart that ends the possibility to go back to the 4.x line, with or without an index. (2) `memtable_flush_writers` at least 2: the default is 1 with several data directories, and every flush of an indexed table would hold the flushes of all tables during its commits ([section 6.5](04-WRITE-PATH.md)). (3) `json_index.allow_create`, only once every node runs a release with the index. (4) a heap of at least 4 GB: the reader state may take 1/8 of the heap, at 1 MB per segment until it is measured, and each serving shard needs room for 30 segments, so 1 GB has room for 4 shards. Existing shards are opened on a smaller heap, with the warning of section 20 |
@@ -606,7 +612,7 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `BuildProgress`, `BuildStalled` | gauge | table | share done; seconds without a new window | stalled over 30 minutes |
 | `FreeSpaceMargin` | gauge | directory | free space minus `min_free_space` | below 100% of `min_free_space`: builds are paused; below 0 at once: shards are paused |
 | `BudgetUsedPercent` | gauge | node, budget | each heap budget of section 20 | over 95% for 15 minutes |
-| `ReaderStateBytes`, `LiveDocsBytes` | gauge | node | heap outside the budgets; the second includes the live set of the vector stores | sum with the budgets over the limits of the startup check in section 20 |
+| `ReaderStateBytes`, `LiveDocsBytes` | gauge | node | heap outside the budgets; the second includes the live set of the vector stores | sum with the budgets and the memtables over 85% of the heap |
 | `MappedFiles` | gauge | node | mapped index files, beside `vm.max_map_count` | over 70% of the limit; at `max_mapped_files_percent` splits and builds are refused |
 | `MergeBacklogLimit` | gauge, segments | node | the effective backlog limit in segments per shard ([section 6.3](04-WRITE-PATH.md)) | 10, the floor, for 10 minutes: no room for more shards; raise `vm.max_map_count` or the heap |
 | `Queries` | timer | table, kind | index queries: filter, sort, BM25, vector, count, aggregation | the service's own target |
@@ -627,8 +633,8 @@ then `keyspace` and `table` for a table metric, then `name`.
 | `VectorFreezeBytes`, `VectorMergeBytes` | counter, bytes | table | per vector index: written by freezes, and by merges with the bulk logs and bulk segments. Divided by the vectors added they are the cost of writing | none |
 | `VectorMergeTime` | timer | table | per vector index: each merge and each bulk segment, from its start to its publication | none |
 | `VectorDiskBytes` | gauge, bytes | table | per vector index: all the files on disk, the outputs of running merges and the files that wait for their last reader included | none; `FreeSpaceMargin` has the alert |
-| `VectorWorkPending` | gauge | table | per vector index: bulk logs, freezes and merges that run or are due. **0 says that builds and merges have finished**; `nodetool json_index wait_for_vectors` waits for it | with `VectorCompactionBacklog` |
-| `VectorNativeBytes`, `VectorMappedBytes` | gauge, bytes | node | native memory in `vector_native_space`; mapped logs of the recent graphs | the first over 95% of its limit for 15 minutes |
+| `VectorWorkPending` | gauge | table | per vector index: scans of a build that run or are due, bulk logs, freezes and merges that run or are due, a running liveness pass, vectors to be added again, and the vectors of the insert queue. **0 says that builds and merges have finished**; `nodetool json_index wait_for_vectors` waits for it | with `VectorCompactionBacklog` |
+| `VectorNativeBytes` | gauge, bytes | node | native memory in `vector_native_space` | over 95% of its limit for 15 minutes |
 | `VectorBulkLogVectors`, `VectorRowsRejected` | gauge, meter | table | vectors of a build not in a segment yet; rows rejected for their vector | not falling for 1 hour; any sustained |
 | `VectorSearchLimited`, `VectorSegmentsScanned`, `VectorSegmentsSearchedAgain`, `VectorSharedNodeReadsLimited` | meter | table | searches with the note "search stopped"; segments scanned after a walk that reached its limit or the budget of its request; second searches of a segment; searches that reached `vector_shared_node_reads` | above 1% of the vector queries; no alert for the others |
 | `VectorQueue`, `VectorDeadPercent`, `VectorDeadIdsPercent`, `VectorCompactionBacklog` | gauge | table | per vector index; the second counts dead graph nodes, the third dead vectors, those of live nodes included | queue full for 5 minutes; dead graph nodes over 30%; dead vectors over 60%; backlog growing for 1 day |

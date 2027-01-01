@@ -222,8 +222,10 @@ cost model.
   an `InvalidRequestException`.
 - **`dot_product`** is meant for unit-length vectors. Other vectors are accepted, with a client warning at `CREATE
   INDEX`: their scores are unbounded and their recall is lower. Each segment records whether all its vectors are unit
-  length (within 1e-3); if so the codes are compared by cosine, because compression does not keep the length. This holds
-  in both modes of `traversal_codes`. With `disk` the score function is taken from the `FusedPQ` feature of the graph
+  length (within 1e-3). This is tested on the full vectors, when they are encoded, and a log
+  record with a stored vector keeps the mark; the output of a compaction has it when all its inputs have it; if so the
+  codes are compared by cosine, because compression does not keep the length. This holds in both modes of
+  `traversal_codes`. With `disk` the score function is taken from the `FusedPQ` feature of the graph
   (`FusedPQ.approximateScoreFunctionFor`), which accepts another similarity than the graph's; the method of the same
   name of the graph's view does not. The stored vectors and the rows are always scored with the index's own similarity.
 - **A vector path before its index exists.** `{"$binary": ..}` is accepted at any path at any time and indexed as
@@ -300,10 +302,10 @@ never reset it.
 | File | Content |
 | :--- | :--- |
 | Manifest | the set of segments with the checksum of each file, the numbers of vectors and of graph nodes, the dimension, the layout of the graph records (the offset of the first, the length of one, how many a page holds), the open logs, the codebooks, each with the kind of its codes, the version of the encoding of that kind and the code size, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
-| Vector log | one file per recent graph: every vector added to it (id, key, token, full vector), a checksum per record. It is the only place of a store with full vectors, and ends with the freeze |
+| Vector log | one file per recent graph: every vector added to it (id, key, token, and the full vector, or the stored one of a vector that comes from a segment or a bulk log), a checksum per record. It is the only place of a store with full vectors, and ends with the freeze |
 | Bulk log | the same records with the **stored vector** in place of the full one, written by builds, relocations and rebuilds; one file holds at most the vectors of a full segment |
 | Graph segment | an immutable jvector graph file (below) and the files by ordinal |
-| By ordinal, per segment, immutable | vector id; token; key; a checksum of the stored vector, 4 bytes; and, with `traversal_codes: memory`, the **compressed code**, of the kind of the segment's codebook |
+| By ordinal, per segment, immutable | vector id and a checksum of the stored vector, 12 bytes together, **in two copies**; token; key; and, with `traversal_codes: memory`, the **compressed code**, of the kind of the segment's codebook |
 | Shared nodes, per segment, immutable, only when it has some | the lists of the vectors that share a graph node ("One graph node for vectors that are the same", below) |
 | Codebook | what the training of a kind of code gives, now only a product quantization (`pq`); one file per codebook version, shared by the segments |
 | Backfill file | for documents that existed before the index: key → (vector id, vector hash, value hash of the row) sorted by token, one file per shard slice scanned, with a fixed-width (token, offset) index searched by interpolation |
@@ -311,21 +313,29 @@ never reset it.
 - **A store keeps no full copy of the vectors.** The full vector of a document is in its row, and nowhere else once the
   recent graph is frozen. A segment has the **stored vector** of each ordinal, in the record of the graph: one byte per
   dimension and 32 bytes more, by jvector's NVQ, or the full vector where that is not larger (up to 10 dimensions).
-  Three rules make this safe:
-  - **It is encoded once**, from the full vector: at the freeze, or when a build appends it to a bulk log. Compactions,
-    bulk segments and relocations **copy its bytes**. So the loss of the encoding does not add up, however often a
-    segment is built again. The encoding of a vector depends on that vector alone: NVQ is used with a mean of zero, one
-    part for each vector, and without its search for a better curve, so equal vectors have equal stored vectors in all
-    segments. Another JDK can round a last bit in another way: two equal vectors are then almost equal ones, which costs
-    a read and no wrong answer.
-  - **Everything else is made from it**: the codes, at the freeze too, the codebooks, the groups of vectors that share a
-    node, the graph of a compaction. A file of codes made again on the same JVM is the same file. The index has its own
-    function that turns the stored bytes into `float` values, because jvector has none that is public.
+  What makes this safe:
+  - **It is encoded once**, from the full vector: when it is inserted into the recent graph, or when a build appends it
+    to a bulk log. Compactions, bulk segments and relocations **copy its bytes**. So the loss of the encoding does not
+    add up, however often a segment is built again. The encoding of a vector depends on that vector alone: NVQ is used
+    with a mean of zero, one part for each vector, and **with its search for the best curve** (`learn`), which has no
+    random step, so equal vectors have equal stored vectors in all segments. Another JDK or processor can round a last
+    bit in another way: two equal vectors are then almost equal ones, which costs a read and no wrong answer.
+  - **Why the search of the curve is on.** The recall figures of this section were measured with it. It costs 100 µs
+    for a vector of 1,536 dimensions on JDK 22 against 3 µs without, little beside the 3 ms of an insertion, so it is
+    done once, when the vector is inserted, and the recent graph keeps the result: no query encodes a candidate of the
+    graph. Without the search a vector with one large component, as some models give, loses several times as much
+    (below).
+  - **Everything else is made from it**: the codes of every segment, a frozen one too, the codebooks, the groups of
+    vectors that share a node, the graph of a compaction. A file of codes made again on the same JVM is the same file.
+    The index has its own function that turns the stored bytes into `float` values, because jvector has none that is
+    public.
   - **Only the coordinator knows the exact similarity**, from the row. What a replica gives is the similarity with the
     stored vector, called **stored similarity** here.
-  - A few vectors are encoded twice: those that go from a segment or a bulk log to a recent log ("Publishing a segment",
-    the rest of a build, step 2 of a relocation, all below). They are turned into `float` values, and encoded again at
-    the next freeze.
+  - **It is never encoded again.** A vector that goes from a segment or a bulk log to a recent log ("Publishing a
+    segment", the rest of a build, step 2 of a relocation, all below) goes there as a stored vector: a record of a
+    recent log holds the full vector or the stored one, and is marked. The freeze copies the stored bytes. In the recent
+    graph such a vector is compared as `float` values made from them, and its copies are found by the hash of its stored
+    bytes, not by `_vvh`.
 - **Codebooks are typed**, so another kind of code needs no change of the format. A store with a codebook of a kind, or
   of a version of its encoding, that the release does not know is not opened: the error names the store, the kind and
   the version.
@@ -336,7 +346,8 @@ never reset it.
   the recent logs. After a rebuild of the store from the rows every segment can enclose it: 28 µs for 90 segments, and
   52 µs when it is in the last one searched (prototype 7.12). At 9,000 old ids per second this is 25 to 45% of a core,
   far more than the publication of the bits, until compactions have put the ids together again. An id is in a store
-  **once**: nothing is appended under an id that the store has.
+  **once**: nothing is appended under an id that the store has, but for one whose stored vector is damaged, which counts
+  as absent ("Failures", below).
 - **The stores have a format version of their own**, recorded in each manifest and apart from the format `1.0` of the
   Lucene side and the journal ([section 19.2](09-OPERATIONS.md)). Both are frozen together, when the whole
   feature is ready for production. Format `1.0` only reserves the fields `_vord:<n>` and `_vvh:<n>` of the documents.
@@ -405,7 +416,7 @@ with its bits.
 the view (below) together with the Lucene readers. A search uses one version from its start to its end.
 
 - A version shares what did not change. The bitmap of a segment is cut into pages of 512 bytes, for 4,096 vectors each.
-  A new version copies the pages with a change, and the table of the pages of their segments, 8 KB for 7.8 million
+  A new version copies the pages with a change, and the table of the pages of their segments, 4 KB for 3.9 million
   vectors. An old version is freed with the last search that uses it.
 - Measured by prototype 7.12 on 90 segments, on a laptop: 1,000 changed vectors in one refresh per second make 0.7 MB
   per second of new memory, and 0.5 ms for each publication. 100 refreshes per second that each touch every segment, the
@@ -421,7 +432,9 @@ the coordinator drops it.
 - A vector **left out** of the output whose bit was set since the copy, or that the range of a relocation holds since
   (below), is appended to the recent log under its id, from the stored vector of the input, and that log is synced,
   before the manifest that no longer lists the inputs is written. When there are more than `vector_insert_queue` of
-  them, the output is discarded and made again.
+  them, they go to a bulk log, which the manifest lists, and their slices are reported incomplete for this vector index
+  until it is converted, as in step 2 of a relocation. The output is never discarded for this: it can be half an hour of
+  work.
 - The liveness pass of a slice, from the first id it looks up to the last bit it changes, is one change of bits: no set
   of files is published in between. Otherwise it could find an id in an input that is replaced before its bit is set.
   Searches see its result as one version.
@@ -579,8 +592,12 @@ ids. A segment without shared nodes has no such file.
   between 0.999 on the scale, a cosine of 0.998, and 0.998 on the scale, a cosine of 0.996 and a squared distance of
   0.008. The second joins these pairs, the first does not. A lower value does not make an answer wrong, since each
   vector is scored with its own, but makes more choices approximate.
-- The 0.999 is a constant, and is measured on the stored vectors, which move a cosine by about 0.0001 (calculated),
-  little beside the 0.002 of the limit. It is on the scale of `similarity_cosine`, which is (1 + cosine) / 2: a cosine
+- **The error of the stored vectors in this test.** The 0.999 is measured on them. For a pair at a cosine of 0.998,
+  which is 0.002 below 1, they lower it by 0.00003 to 0.00006 (400 made vectors of 384 and 1,536 dimensions, also with
+  one large component). Without the search of the curve it was up to 0.00075, over a third of the limit. So the test
+  keeps apart a few pairs that are just over the limit, up to 3% of the distance; a pair kept apart costs a node, and no
+  answer. Row 11.13a measures it on real vectors.
+- The 0.999 is a constant, on the scale of `similarity_cosine`, which is (1 + cosine) / 2: a cosine
   of 0.998. Where the similarity depends on the length (`euclidean`, and `dot_product` on vectors that are not unit
   length), the squared distance must be at most 0.004 of the squared length of the vector of the node: on unit-length
   vectors the two tests are the same. With few dimensions or a small code, one code can join vectors that are really
@@ -593,8 +610,8 @@ ids. A segment without shared nodes has no such file.
   is near enough it gets a node of its own.
 - Hashes and codes find candidates. The bytes decide, never a hash alone.
 - **The fallback is the first rule everywhere**, if grouping by code does not hold with 2 million real vectors in a
-  segment ("What is measured, and the targets", below). Almost equal vectors then have a node each in compactions too,
-  and the format stays as it is.
+  segment, and 8 million in one run ("What is measured, and the targets", below). Almost equal vectors then have a node
+  each in compactions too, and the format stays as it is.
 
 **In the recent graph** a vector whose bytes are already there joins the list of that node and is not inserted. This
 costs about 1 µs, against about 3 ms for an insertion at 1,536 dimensions (prototype 7.12).
@@ -724,19 +741,19 @@ Bytes per vector, degree 32, sixteenth-size codes, keys of about 30 bytes:
 | 1,536 | 6.1 KB | 1.6 KB | 2.0 KB: 2 per page | 384 bytes | 2.5 KB | 14.0 KB: 4.4 pages on average | 14.1 KB |
 | 3,072 | 12.3 KB | 3.1 KB | 4.1 KB: 1 per page | 768 bytes | 4.9 KB | 28.7 KB: 7 pages | 28.8 KB |
 
-The totals have about 50 bytes for id, token, key and checksum. At 384 dimensions a file without full vectors was made
-and measured, 0.69 KB for each vector without the room lost at the end of pages, against 2.26 KB with them; the other
-rows are calculated.
+The totals have about 60 bytes for token, key, and the two copies of id and checksum. At 384 dimensions a file without
+full vectors was made and measured, 0.69 KB for each vector without the room lost at the end of pages, against 2.26 KB
+with them; the other rows are calculated.
 
 **What is worse without the full vectors**, and what answers it:
 
 | Worse | How much, and the answer |
 | :--- | :--- |
-| The choice of a replica is approximate | with the stored vectors alone the recall@10 is 0.983 at a beam of 64 and 0.992 at 128, against 0.987 and 0.996 with the full ones (1 million vectors, 384 dimensions, one model). Reading the 12 best rows for 10 gives all of it back in that measurement. Hence the extra rows of the coordinator |
+| The choice of a replica is approximate | with the stored vectors alone the recall@10 is 0.983 at a beam of 64 and 0.992 at 128, against 0.987 and 0.996 with the full ones (1 million vectors, 384 dimensions, one model, the encoding designed here). Reading the 12 best rows for 10 gives all of it back in that measurement. Hence the extra rows of the coordinator |
 | More rows are read and parsed | 20% more, at least 2, for each vector search (`vector_extra_rows_percent`). At `LIMIT 1000` 200 rows more |
 | The cost of the exact similarity moves to the coordinator | it was there already for the rows returned. With a vector written as numbers it is a parse of every number |
-| A store has no second copy of a vector | a segment that is damaged is built again from its stored vectors, or its vectors are read again from the rows ("Failures", below). With segments of 7.8 million vectors that is many rows |
-| A graph is always built from stored vectors, again and again | the vectors lose nothing more, since their bytes are copied. The recall after many rebuilds **is not measured**. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) measures it, and it is a condition for the freeze of the formats |
+| A store has no second copy of a vector | a segment that is damaged is built again from its stored vectors, or its vectors are read again from the rows ("Failures", below). With segments of 3.9 million vectors that is many rows |
+| A graph is always built from stored vectors, again and again | the vectors lose nothing more, since their bytes are copied. The recall after many rebuilds **is not measured**. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) measures it against a graph made from the full vectors, and it is a condition for the freeze of the formats |
 
 If that recall is not good enough, the fallback is to add the vectors of a segment again from the rows when it is built
 again, at the cost of a read of each row, or to put the full vectors back into the files, which must happen before the
@@ -764,9 +781,9 @@ scores of their stored vectors, are small, and are the first candidates of compa
 entry, do not cure a graph that copies have spoiled, whose missing edges are the problem (prototype 7.12). The setting
 is part of a segment and all the sources of a jvector compaction must agree on it. With it on, every open graph keeps
 its upper layers on heap: about 8 bytes per vector, and about 20 with fused 384-byte codes, 1 to 2.5 GB at 125 million
-vectors. With segments of 7.8 million vectors there is no measurement of what it would save in visits; row 11.13a makes
-one. jvector's compactor would rewrite segments built without it by its slow path; adopting the compactor later
-therefore starts with a rewrite of the segments.
+vectors. With segments of 3.9 million vectors and more there is no measurement of what it would save in visits; row
+11.13a makes one. jvector's compactor would rewrite segments built without it by its slow path; adopting the compactor
+later therefore starts with a rewrite of the segments.
 
 #### Writes
 
@@ -871,7 +888,7 @@ the speed of the scan. A relocation copies stored vectors as they are. As soon a
 compaction: one construction per vector instead of four. The bulk log is deleted when its segment is in a durable
 manifest. A store has one open bulk log at a time, so the ids of a bulk segment are nearly consecutive. A vector is
 either in a bulk log or in a segment, except while its segment is written: the peak of disk is the final size of the
-store plus one bulk log per segment being built: 13 GB for 7.8 million vectors of 1,536 dimensions.
+store plus one bulk log per segment being built: 6.5 GB for 3.9 million vectors of 1,536 dimensions.
 
 - What a build leaves at its end below one freeze is inserted into the recent graph, at build priority, from its stored
   vectors. A small repair stream therefore creates no segment. Where the document does not change, as at the creation of
@@ -962,9 +979,9 @@ in the slice decides how:
 | up to `large_repair_percent` (default 10%), the limit of [section 9.2](05-BUILDS-LIFECYCLE.md) | incomplete | the missing keys, one point read each, in token order, by `build_threads` |
 | more | not indexed | a scan of the slice |
 
-More vectors than one freeze holds take the bulk path. One lost segment of 5.9 million live vectors on a node with 125
-million is 5% of every slice: 5.9 million point reads, not a read of the table, and the node keeps answering where no
-complete replica is left. On a node with fewer than about 60 million vectors a lost full segment is over the limit: its
+More vectors than one freeze holds take the bulk path. One lost segment of 2.9 million live vectors on a node with 125
+million is 2.4% of every slice: 2.9 million point reads, not a read of the table, and the node keeps answering where no
+complete replica is left. On a node with fewer than about 30 million vectors a lost full segment is over the limit: its
 slices are not indexed for this vector index until a scan has ended. This is a price of large segments.
 
 At startup the logs are replayed: a torn tail is cut (no committed document names it), and ids that are in a listed
@@ -985,21 +1002,23 @@ background, up to `vector_insert_queue` of them; until fewer remain the ranges a
 | The same, after the switch | the target was synced before the switch and is complete. The copies in the source are not live |
 | Right after a generation switch, a file lost or damaged, any case not foreseen | ids named and absent: added again as above |
 
-**Failures.** The unit is the segment. Every stored vector has its checksum in a file of its own, and is checked
-whenever it is copied, so a damaged one never spreads to another segment.
+**Failures.** Every stored vector has its checksum in a file of its own, and is checked whenever
+it is copied, so a damaged one never spreads to another segment.
 
-| Damaged | Made again from |
-| :--- | :--- |
-| Codes, codebook, file of shared nodes, or the neighbours in the graph records | the stored vectors of the segment, which is built again |
-| Some of the stored vectors | the others: the segment is built again without the damaged ones, which the liveness pass then finds absent and adds again from the rows |
-| Ids, tokens, keys or checksums of the vectors; the whole graph file | the rows: the segment is dropped from the manifest, and the liveness pass, which starts at once, finds the vectors to add again |
+| Damaged | What is done | Searched meanwhile |
+| :--- | :--- | :--- |
+| Codes | written again from the stored vectors, as the same file; the graph is kept. Minutes | no, the ranges are incomplete for this vector index |
+| Codebook, or one copy of the ids and checksums | taken from the other copy | yes |
+| Some of the stored vectors | **only these are lost.** Their ordinals are written in the manifest, and no search, copy or lookup of an id uses them again: their bits are clear, and a walk takes their nodes as without neighbours. The liveness pass finds them absent and adds them again from the rows, under their ids. The segment is built again by the ordinary limits | yes; the ranges are incomplete until the vectors are found again |
+| Tokens or keys | written again from the documents that name the ids. A vector that no document names gets none, and counts as absent if a document names it later | no, as for the codes |
+| The file of shared nodes; the neighbours, when the stored vectors are good; the first node of the walks; more than 10,000 stored vectors of a segment, a constant | the segment is built again from its good stored vectors, the others as above | no, as for the codes |
+| Both copies of the ids or checksums, or the whole graph file | dropped from the manifest. The liveness pass, which starts at once, finds the vectors to add again from the rows | the segment is gone; the absent vectors decide the report, as above |
 
-The records are read at the places that the manifest gives, and not through the header of the graph file. Until a
-segment is built again it is not searched, and the ranges are incomplete for this vector index. A store that is missing,
-cannot be opened, or whose log cannot be synced is **failed**: its ranges are not indexed for this vector index only, a
-new incarnation is created empty and takes the live writes, and the rebuild is the same operation on every document of
-its slices: those that name an id are added again under it, and the ones that predate the index follow the creation
-scan. The document index, the shard commits and the other vector indexes are not affected.
+The records are read at the places that the manifest gives, and not through the header of the graph file. A store that
+is missing, cannot be opened, or whose log cannot be synced is **failed**: its ranges are not indexed for this vector
+index only, a new incarnation is created empty and takes the live writes, and the rebuild is the same operation on every
+document of its slices: those that name an id are added again under it, and the ones that predate the index follow the
+creation scan. The document index, the shard commits and the other vector indexes are not affected.
 
 **A failed shard** that is rebuilt from an empty Lucene index has lost the ids of its keys: its vectors are added
 under new ids by the bulk path, and the liveness pass of its slice removes the old ones.
@@ -1083,7 +1102,7 @@ version:
 
 - It returns the best K entries, for **any K up to what was scored with stored vectors**, each with its stored
   similarity and its vector id. Equal vectors have equal stored similarities, on every node and in every segment, but
-  for the few encoded twice or by another JDK. An entry is a document, never a graph node: documents that share a node
+  where another JDK or processor encoded them. An entry is a document, never a graph node: documents that share a node
   are entries of their own. K comes with the request and is never taken from the `LIMIT`.
 - The request and the answer have a **list of sides** and the view id ([section 10.4](06-READ-PATH.md)): a plain sort
   has one side, a hybrid sort two. Entries, bound and notes belong to a side.
@@ -1117,12 +1136,13 @@ in one segment, and step 3 finds that out. `"rerank_factor"` in the expression, 
    request does not cover the whole store, one of its live vectors must have its token in the ranges as well: for a
    shared node each run, which is in order of token, is searched when the walk reaches the node, and the answer is kept
    for the search. The tokens are not locked in memory, so after 16 runs without one, a constant, the node is accepted,
-   and step 4 tests its entries. The live vectors of the insert queue are all scored. Those and the best of a recent
-   graph, which have full vectors, get the stored similarity too: they are encoded for it when they are candidates. One
-   that enters the graph meanwhile is counted once. Each segment returns its b_s best candidates, which are graph nodes:
-   a beam full of copies of one vector cannot happen. jvector gets `Float.NEGATIVE_INFINITY` as threshold and as rerank
-   floor: scores of `dot_product` can be negative, and 0 would drop results.
-3. **Merge** the candidates of all segments in order of their stored similarity. **All of them are kept**, 1,728 for 27
+   and step 4 tests its entries. The live vectors of the insert queue are all scored. The candidates of a recent graph
+   get their stored similarity from the stored vector kept there; the best `rerank_k` of the queue, which have none yet,
+   are encoded for it: about 7 ms of CPU for 72 of them (calculated). One that enters the graph meanwhile is counted
+   once. Each segment returns its b_s best candidates, which are graph nodes: a beam full of copies of one vector cannot
+   happen. jvector gets `Float.NEGATIVE_INFINITY` as threshold and as rerank floor: scores of `dot_product` can be
+   negative, and 0 would drop results.
+3. **Merge** the candidates of all segments in order of their stored similarity. **All of them are kept**, 3,136 for 49
    segments with a beam of 64, since step 4 may need more than `rerank_k`. From here on a candidate gives the
    **entries** of its live vectors, in the order of its list. A key has one live id in a view. Only a bit wrongly set
    for a while ("The rule of the live bits", above) can give a second one, which its document does not name.
@@ -1146,10 +1166,12 @@ in one segment, and step 3 finds that out. `"rerank_factor"` in the expression, 
      and counts the search in a metric, since its recall may be lower.
    - When fewer than **K** entries are left, the replica searches with 4 times the K, up to the largest request of a
      continuation (below). If that is not enough either, it answers with what it has and the note "search stopped".
-5. **The entries.** The best `rerank_k` candidates have their stored similarity from step 2, without a read. A node that
-   lost its record meanwhile is read again, but for a walk that the deadline has stopped. Stored similarities are
-   comparable across segments and nodes, whatever the codebooks. A candidate that has only the score of its code is not
-   returned.
+5. **The entries.** Every stored similarity that leaves a replica, or puts entries in order, comes from **one function
+   of the index, `StoredSimilarity`**, on the stored bytes: for candidates of a walk and of a scan, further runs, the
+   recent graph and the queue. jvector's own scorer can differ in the last bit, and equal vectors would then not tie.
+   The best `rerank_k` candidates have their stored similarity from step 2, without a read. A node that lost its record
+   meanwhile is read again, but for a walk that the deadline has stopped. Stored similarities are comparable across
+   segments and nodes, whatever the codebooks. A candidate that has only the score of its code is not returned.
    - **The further vectors of shared nodes.** A run is one read of a record, whatever its length, in groups of 16 in
      parallel. The other runs of these candidates are read in turn, one of each shared node, then a second one of each,
      **up to c of them**. When fewer than K entries have a score after that, the reading goes on until K have one, so
@@ -1174,12 +1196,12 @@ score.
   `vector_extra_rows_percent` more, 20 by default, at least 2. For `LIMIT 10` these are 12 rows, of which the 10 nearest
   are returned in their exact order. 12 rows for 10 gave back all that the stored vectors lose, in the one measurement
   there is (1 million vectors, 384 dimensions, one model); for any other `LIMIT` the number is chosen, and row 11.13a of
-  the [plan](IMPLEMENTATION-PLAN.md) measures it. `rerank_factor` multiplies the extra rows as it does the beams, up to
-  the largest request.
+  the [plan](IMPLEMENTATION-PLAN.md) measures it. `rerank_factor` multiplies the extra rows as it does the beams, but
+  never above 50% of the `LIMIT`. The largest request has the extra rows of the setting, whatever the factor.
 - **It stops** when it has `LIMIT` + extra rows that match, and no entry still to read, nor the frontier, has a stored
-  similarity above the exact one of the `LIMIT`-th best row; or when it has read `LIMIT` + 2 × extra rows that match; or
-  when nothing is left. In the second case a row not read could be nearer by less than the error of the encoding, as one
-  that the graph missed can be.
+  similarity above the exact one of the `LIMIT`-th best row; or when it has read `LIMIT` + 2 × extra rows that match, or
+  all that the largest request gave; or when nothing is left. **In each case a row not read can be nearer**, by less
+  than the error of the encoding. The order of the rows returned is exact; which rows they are is not.
 - **The margin** covers stale and expired rows only.
 - **What a row costs.** The row is read and its document parsed for the matcher anyway. A `$binary` vector is then
   decoded as one block; an array is a parse of each of its numbers, 1,536 or more for each row. Measured are only the
@@ -1198,13 +1220,13 @@ score.
   gave the note and **fewer than K** entries is not asked again, since a larger K would meet the same limit, and its
   bound is "exhausted", so it does not hold back the rows of the others. A statement with fewer rows than its `LIMIT`
   because of a stop therefore always has the warning. A continuation is a new search from the start with 4 times the K,
-  up to `vector_max_limit` plus its extra rows and its margin, 1,300 by default; the coordinator ignores the keys it has
-  already seen. The entries of one shared node can thus be split between two requests: in a run the larger request gives
-  the same first entries and then the next ones; among almost equal vectors it can read others than the first did, and
-  no entry already received is lost or returned twice. There is no `after` and no page of a vector sort, so a node is
-  never split between pages. When the largest request is not enough, the verified rows are returned with a client
-  warning. The bound is right for what the replica found, in the order of the stored similarity: a row the graph search
-  missed is not detected.
+  up to `vector_max_limit` plus its extra rows and its margin, 1,300 by default and 1,600 at most; the coordinator
+  ignores the keys it has already seen. The entries of one shared node can thus be split between two requests: in a run
+  the larger request gives the same first entries and then the next ones; among almost equal vectors it can read others
+  than the first did, and no entry already received is lost or returned twice. There is no `after` and no page of a
+  vector sort, so a node is never split between pages. When the largest request gives fewer rows than the `LIMIT`, these
+  are returned with a client warning; with `LIMIT` rows there is none. The bound is right for what the replica found, in
+  the order of the stored similarity: a row the graph search missed is not detected.
 - **Memory of the fetch.** The JSON of a rejected row is released with its window. Accepted rows are the response:
   1,000 rows of 60 KB are a legal result and nearly fill the default `search_merge_space` (64 MiB). For a vector sort
   they are therefore counted in the node-wide `search_space` only; the entries and the rows not verified yet stay
@@ -1224,18 +1246,19 @@ count is the wrapper's own: after a stop that of jvector is wrong.
   expands about as many nodes as its beam, and does not meet it. One with a bitmap can meet it when the walk was
   expected to cost about as much as the scan; the scan then gives the better recall.
 - **After a stop by the limit the segment is scanned**, and the walk is discarded: the code of every accepted node is
-  scored, and the best b_s go to step 3. Without a filter these are all the live nodes: 2.6 s of CPU for 10.3 million
-  with 192-byte codes, 4.7 s for 7.8 million with 384 (calculated). With a bitmap they are the matches, so the two
+  scored, and the best b_s go to step 3. Without a filter these are all the live nodes: 1.3 s of CPU for 5.2 million
+  with 192-byte codes, 2.4 s for 3.9 million with 384 (calculated). With a bitmap they are the matches, so the two
   together cost at most twice the scan. A scan is cut into parts of 1 million codes, a constant, which several threads
   take, so that a full segment does not hold the answer for the time of one thread. A recent graph is scanned on its
   vectors on heap, a segment without codes on its stored vectors.
 - **These scans have a budget**, or a query near a large deleted topic would walk and scan every segment: 75 s of CPU
   for the codes of 125 million vectors (calculated).
   - **For each request**, `vector_stopped_scan_codes` ([section 20](09-OPERATIONS.md)), 16 million by default: the codes
-    of 2 full segments, about 10 s of CPU at 1,536 dimensions on all its threads together. A stored vector read from
-    disk counts as 80 codes. The 80 is the default of `vector_scan_cost_ratio` with codes in memory, and does not follow
-    that setting. A vector on heap, of the recent graph, counts as one code. The segments take from the budget in the
-    order in which their walks stop. One that does not fit is not scanned.
+    of 4 full segments at 1,536 dimensions, of 3 at 768 and of 2.6 at 384, about 10 s of CPU at 1,536 dimensions on all
+    its threads together. A stored vector read from disk counts as 80 codes. The 80 is the default of
+    `vector_scan_cost_ratio` with codes in memory, and does not follow that setting. A vector on heap, of the recent
+    graph, counts as one code. The segments take from the budget in the order in which their walks stop. One that does
+    not fit is not scanned.
   - **For the node**, such scans run on at most **a quarter of the cores**, at least one, whatever the number of
     queries, so that the others go on. The search threads are four times the cores because they wait for reads, and a
     scan of codes never waits. On 16 cores 4 threads scan, and the 10 s of CPU of one request take about 2.4 s. A scan
@@ -1248,14 +1271,14 @@ count is the wrapper's own: after a stop that of jvector is wrong.
   - **Admission** counts these scans apart: a walk is a task, and the scan after it another, whose cost is its number of
     codes. The recent mean time of a task would not show them.
 - **The walks of a request have a budget too**, or a query near a topic deleted in all the segments would expand
-  `vector_max_visits` nodes in each: 540,000 for 27 segments, 8 s of CPU (calculated), where an ordinary one expands
-  2,160, and several times as much for a smaller heap, more data directories or more vectors. One request expands at
+  `vector_max_visits` nodes in each: 980,000 for 49 segments, 15 s of CPU (calculated), where an ordinary one expands
+  3,920, and several times as much for a smaller heap, more data directories or more vectors. One request expands at
   most `vector_request_visits` nodes, 400,000 by default, in all its segments together, **beside the first 1,000 of
   each**, which are always allowed: without them the walks that start last would find nothing. The second searches of
   step 4 take from the same budget. An ordinary search, with a filter or without, stays far below it.
   - Past it a walk is stopped as by `vector_max_visits`: its segment is scanned if it fits in the budget of the scans,
     and otherwise gives its best candidates, and the answer has the note. The two budgets are apart: a spent budget of
-    visits leaves that of the scans as it is. Together they bound the worst request to about 16 s of CPU (calculated).
+    visits leaves that of the scans as it is. Together they bound the worst request to about 17 s of CPU (calculated).
   - **A continuation is a new request, with both budgets new.** A statement can thus pay them up to four times, for a K
     of 32, 128, 512 and the largest, within its deadline.
 - **Chosen, not measured**: the 16 million codes, the quarter of the cores, the price of 80 codes for a read, the
@@ -1294,8 +1317,8 @@ Three strategies. The first decision is made on Lucene's estimate of the matches
   with one code would fill a beam with one vector and hide the next ones. The entries of a node are its live vectors
   that match. They are expanded in steps 4 and 5, as without a filter, from the list of matching ordinals.
 - The scan costs `m` scores and the graph `b_s × n_s / m` node reads; `vector_scan_cost_ratio` is the cost of a node
-  read divided by that of a score: 80 for `memory`, 1 for `disk`, where a match costs a read. For a segment of 7.8
-  million vectors and a beam of 64 the boundary is at 2.6% of the segment for `memory` and 0.3% for `disk`.
+  read divided by that of a score: 80 for `memory`, 1 for `disk`, where a match costs a read. For a segment of 3.9
+  million vectors and a beam of 64 the boundary is at 3.6% of the segment for `memory` and 0.4% for `disk`.
 - **Ids to ordinals.** The ids are collected in runs of 2 million (16 MB), each sorted and merged with the id arrays of
   the segments whose range encloses some of it. Per segment the result is a sorted list of ordinals, 4 bytes each, or a
   bitmap of one bit per stored vector when more than 1 in 32 match. Ids of the recent graph and the insert queue are
@@ -1311,19 +1334,19 @@ Three strategies. The first decision is made on Lucene's estimate of the matches
   obtained in time the replica answers `INDEX_OVERLOADED`.
 - Nothing is cached between queries in the first version: a repeated filter is enumerated again.
 
-CPU of a filtered query **per node**, for 125 million vectors of 1,536 dimensions in 27 segments, `memory` mode,
+CPU of a filtered query **per node**, for 125 million vectors of 1,536 dimensions in 49 segments, `memory` mode,
 `LIMIT 10`. Estimates from 15 ns per match enumerated, 30 ns to sort its id and find its ordinal, 0.6 µs per match
 scanned (scoring a 384-byte code in memory was measured at 0.5 µs) and 15 µs per expansion; that expansions equal
 beam / fraction was measured:
 
 | Matches | Strategy | CPU | Node reads |
 | :--- | :--- | :--- | :--- |
-| none (no filter) | graph | 0.03 s | 2,160 |
+| none (no filter) | graph | 0.06 s | 3,920 |
 | 0.01%: 12,500 | scan | 10 ms | 0 |
 | 1%: 1.25 million | scan | 0.8 s | 0 |
-| 5%: 6.3 million | bitmap | 0.8 s | 35,000 |
-| 10%: 12.5 million | bitmap | 0.8 s | 17,000 |
-| 50%: 63 million | search, then filter | 0.1 s | 3,600 |
+| 5%: 6.3 million | bitmap | 1.2 s | 63,000 |
+| 10%: 12.5 million | bitmap | 1.0 s | 31,000 |
+| 50%: 63 million | search, then filter | 0.1 s | 6,500 |
 
 The 30 ns hold while the segments have nearly disjoint ranges of ids. When every range encloses every id, after a
 rebuild of the store from the rows, each run is merged with every segment: 0.3 s in all at 1% and 2 s at 10%.
@@ -1335,23 +1358,29 @@ search threads. A tenant or category that is always filtered on is better served
 
 - **Rebuild**, as SAI does at sstable compaction: the output graph is built from the codes of the live nodes, with graph
   and codes on heap, then written with the stored vectors copied from the sources, each checked, in the order of the
-  ids, which is that of all the sources. The size of a segment follows from the heap:
+  ids, which is that of all the sources. **The codes of a construction are kept in pieces of at most 1 MB**, by
+  jvector's `MutablePQVectors`, never by `encodeAll`, which would put 1.5 GB in one array at 384 bytes for each code:
+  the heap rarely has that much room in one piece. The size of a segment follows from the heap:
 
   `max segment vectors = vector_compaction_space × 3/4 / (412 + code_bytes)`, degree 32
 
   387 bytes of heap per node is measured; 25 more, calculated, are for the maps that find the groups, from code to node
-  and from hash to node: about 200 MB for 7.8 million vectors. A quarter of the budget is reserved for small
-  compactions, so that a large one does not block them: 2.6 million vectors with 384-byte codes. With 1/4 of a 31 GB
-  heap: 12.3 million vectors with 96-byte codes, 10.3 million with 192, **7.8 million with 384**, 5.3 million with 768.
-  With a 4 GB heap 1.0 million with 384. `vector_max_segment_vectors` can lower it.
-- **Why a quarter of the heap.** Each segment costs a walk, so a node with fewer and larger ones answers more queries:
-  27 for 125 million vectors of 1,536 dimensions, where 1/16 of the heap gave 90. What it costs:
+  and from hash to node: about 100 MB for 3.9 million vectors. A quarter of the budget is reserved for small
+  compactions, so that a large one does not block them: 1.3 million vectors with 384-byte codes. With 1/8 of a 31 GB
+  heap: 6.1 million vectors with 96-byte codes, 5.2 million with 192, **3.9 million with 384**, 2.6 million with 768.
+  With a 4 GB heap 0.5 million with 384. `vector_max_segment_vectors` can lower it.
+- **Why 1/8 of the heap.** Each segment costs a walk, so a node with fewer and larger ones answers more queries: 49 for
+  125 million vectors of 1,536 dimensions, where 1/16 of the heap gave 90. 1/4 would give 27, but then the budgets, the
+  memtables, the reader state at its limit and Cassandra's requests pass the whole heap ([section
+  20](09-OPERATIONS.md)). An operator can set 1/4 on a node that has few documents beside its vectors, or smaller
+  memtables: segments of 12.3, 10.3 and 7.8 million vectors at 384, 768 and 1,536 dimensions. What a large segment
+  costs, at 1/8:
   - heap: the largest consumer of the index, for as long as a large compaction runs ("Heap", below);
-  - time: a full segment is 6.5 core-hours, about 50 minutes on 8 threads (calculated), and a restart loses that work.
+  - time: a full segment is 3.3 core-hours, about 25 minutes on 8 threads (calculated), and a restart loses that work.
     The CPU for each vector does not grow, since the number of tiers stays the same;
-  - disk: the output beside its inputs is 20 GB at 1,536 dimensions, and its codes are 3 GB more of locked memory;
+  - disk: the output beside its inputs is 10 GB at 1,536 dimensions, and its codes are 1.5 GB more of locked memory;
   - recall: a walk with the same beam finds a little less in a larger graph, 0.004 to 0.007 less for twice the vectors,
-    measured up to 2 million. At 8 to 12 million it is not measured; row 11.13a measures it, and the minimum beam
+    measured up to 2 million. At 4 to 12 million it is not measured; row 11.13a measures it, and the minimum beam
     answers it;
   - one large compaction runs at a time, and the small ones use the reserve beside it.
 - **The output groups its vectors again** by the rule of "One graph node for vectors that are the same": 0.2 to 0.35 µs
@@ -1371,16 +1400,16 @@ search threads. A tenant or category that is always filtered on is better served
   fallback, grouping by bytes only, and needs no change of the format.
 - **Policy.** Tiers of 4, from the size of a freeze: 78,000, 312,000 and 1.2 million vectors at 1,536 dimensions. The
   last tier is the largest one below half of the maximum, and its step takes as many segments as fill the maximum, here
-  6. A vector is thus built about 3 times after its insertion, as with smaller segments. The segments compacted together
-  are neighbours, among the segments **of the same tier**, in the order of their lowest id, which keeps the ranges of
-  ids of the segments nearly disjoint; a full segment between them does not matter. A segment is also compacted when one
-  of **two fractions** passes its limit: that of its dead **graph nodes**, `vector_compaction_dead_percent` (20), or
-  that of its dead **vectors**, `vector_compaction_dead_ids_percent` (50). Without shared nodes the two fractions are
-  equal and the first limit decides. The dead vectors of a live node cost a search nothing, so the first does not count
-  them; the second gives their space back, about 1.3 KB each at 768 dimensions, which would otherwise never come back
-  while one vector of the node lives. Vectors that are held count in neither. It is dropped without a compaction when a
-  compaction could leave out all of it (durability rule 2). The model assumes full segments to be 75% full of live
-  vectors.
+  three. A vector is thus built about 3 times after its insertion, as with smaller segments. The segments compacted
+  together are neighbours, among the segments **of the same tier**, in the order of their lowest id, which keeps the
+  ranges of ids of the segments nearly disjoint; a full segment between them does not matter. A segment is also
+  compacted when one of **two fractions** passes its limit: that of its dead **graph nodes**,
+  `vector_compaction_dead_percent` (20), or that of its dead **vectors**, `vector_compaction_dead_ids_percent` (50).
+  Without shared nodes the two fractions are equal and the first limit decides. The dead vectors of a live node cost a
+  search nothing, so the first does not count them; the second gives their space back, about 1.3 KB each at 768
+  dimensions, which would otherwise never come back while one vector of the node lives. Vectors that are held count in
+  neither. It is dropped without a compaction when a compaction could leave out all of it (durability rule 2). The model
+  assumes full segments to be 75% full of live vectors.
 - A compaction copies the live bits of its inputs **once**, at its start. What changes meanwhile is applied to the
   output before it is published ("Publishing a segment", above). A freeze does the same.
 - **I/O** counts in `merge_throughput` of the data directory: compaction with the live merges, bulk segments with the
@@ -1409,33 +1438,33 @@ one vector index, one data directory, 16 cores, a 31 GB heap, 384-byte codes, `L
 | | 24 nodes | 48 nodes |
 | :--- | :--- | :--- |
 | Vectors per node | 125 million | 62.5 million |
-| Graph segments per node: 7.8 million vectors, 75% full, plus about 6 small ones | 27 | 17 |
+| Graph segments per node: 3.9 million vectors, 75% full, plus about 6 small ones | 49 | 27 |
 | Locked in memory per node: codes 384 bytes, ids 8 bytes per vector, with 20% dead vectors | 60 GB, and the outputs of running compactions: needs 192 GB of RAM with a 31 GB heap and the default `vector_codes_space` | 31 GB: fits 128 GB of RAM |
 | Other per-vector data, page cache on demand: tokens, keys | 6 GB | 3 GB |
 | Live vectors on disk, 2.5 KB each | 0.31 TB | 0.16 TB |
-| Disk to plan, × 1.4, and at least × 1.25 and two full segments, 40 GB: dead vectors up to 20%, logs, outputs of compactions beside their inputs | 0.44 TB | 0.22 TB |
+| Disk to plan, × 1.4, and at least × 1.25 and two full segments, 20 GB: dead vectors up to 20%, logs, outputs of compactions beside their inputs | 0.44 TB | 0.22 TB |
 | Nodes searched per query | 8 (one rack) | 16 |
-| Node reads per query per node, 4 KB each | 2,160 | 1,360 |
+| Node reads per query per node, 4 KB each | 3,920 | 2,160 |
 | Rows read by the coordinator per query, each parsed for its exact similarity | 12 | 12 |
 | Latency of the search on an idle node, nothing cached, 64 search threads | 1 round: 10–15 ms | 1 round: 10–15 ms |
-| CPU per query per node | 0.03 s | 0.02 s |
-| **Maximum** queries per second per rack: half of the cores in use, 64 search threads over 90% busy | about 240 | about 380 |
-| Queries per second per rack at which the latency target holds: half of the maximum | about 120 | about 190 |
-| Maximum queries per second, cluster of three racks | about 700 | about 1,100 |
+| CPU per query per node | 0.06 s | 0.03 s |
+| **Maximum** queries per second per rack: half of the cores in use, 64 search threads over 90% busy | about 130 | about 240 |
+| Queries per second per rack at which the latency target holds: half of the maximum | about 65 | about 120 |
+| Maximum queries per second, cluster of three racks | about 400 | about 700 |
 | Disk reads per second per node at the maximum rate, nothing cached | 0.5 million | 0.5 million |
 
-- **The search threads saturate first when nothing is cached.** A thread waits for its reads, so a query holds 0.25
-  thread-seconds per node on 24 nodes (2,160 reads and 0.03 s of CPU) and 0.16 on 48: at most 260 and 410 queries per
+- **The search threads saturate first when nothing is cached.** A thread waits for its reads, so a query holds 0.45
+  thread-seconds per node on 24 nodes (3,920 reads and 0.06 s of CPU) and 0.25 on 48: at most 140 and 260 queries per
   second with 64 threads (`vector_search_threads`, 4 × cores). Close to that rate queries queue and admission starts to
   refuse: it is a capacity figure, not one to plan for. The graph records are 0.26 TB per node on 24 nodes; the part of
   them in the page cache shortens the wait, and then CPU is the limit. More threads help while CPU is left.
-- **`traversal_codes: disk`, the same cluster:** 1.3 GB locked per node on 24 nodes instead of 60, about 54 MB of
+- **`traversal_codes: disk`, the same cluster:** 1.3 GB locked per node on 24 nodes instead of 60, about 98 MB of
   codebooks on heap, 1.8 TB of live vectors on disk instead of 0.31. The same number of node reads, each of 14 KB in 4
-  to 5 pages: 15–25 ms on an idle node, and at 1 million pages per second per node at most about 100 queries per second
+  to 5 pages: 15–25 ms on an idle node, and at 1 million pages per second per node at most about 60 queries per second
   per rack.
-- **`LIMIT 1000`**: nearly the same traversal, with a beam of 74 in a full segment, and 1,200 to 1,300 rows fetched by
+- **`LIMIT 1000`**: the same traversal, since the minimum beam covers it, and 1,200 to 1,300 rows fetched by
   the coordinator: tens of megabytes and 0.1–0.3 s of JSON parsing.
-- **These rates assume** 80 expansions in a segment of 7.8 million vectors too, which is measured up to 2 million only.
+- **These rates assume** 80 expansions in a segment of 3.9 million vectors too, which is measured up to 2 million only.
   The rows that the coordinator reads are not in the CPU of the table.
 - **Racks different from RF.** The greedy cover of [section 10.4](06-READ-PATH.md) contacts 56 to 71% of the nodes,
   and most search about half of what they hold, at twice the reads per result: the cluster does 3 to 4 times the work.
@@ -1449,9 +1478,9 @@ one vector index, one data directory, 16 cores, a 31 GB heap, 384-byte codes, `L
 - **Several data directories** multiply the small segments, and several vector indexes multiply everything.
 
 **5 billion vectors** need, on 48 nodes, 312 million vectors, 153 GB of locked memory and 1.1 TB of disk per node (half
-on 96 nodes). With segments of 7.8 million there are about 59 per node: 4,700 node reads and 0.07 s of CPU per query and
-node, at most about 110 queries per second per rack. Segments of 20 million or more bring that back to the level of the
-table, and need a graph compaction that does not hold the graph on heap ("Later, when a measurement asks for it",
+on 96 nodes). With segments of 3.9 million there are about 112 per node: 9,000 node reads and 0.13 s of CPU per query
+and node, at most about 60 queries per second per rack. Segments of 20 million or more bring that back to the level of
+the table, and need a graph compaction that does not hold the graph on heap ("Later, when a measurement asks for it",
 below).
 
 #### Runtime: JDK 22
@@ -1481,8 +1510,9 @@ version shipped; nothing of it has been run but where the table says so:
 | Codes of segments | mapped, locked | 384 | it did: scored from a small copy (run in prototype 7.12) | done |
 | Stored vectors, graph records | file, read into direct buffers | 2,048 | it did | done |
 | Ids, tokens, keys, lists of shared nodes | mapped; ids and lists locked | 50 | it did | done |
-| **Vectors of the recent graph** | heap | 6,144 | yes, they are in the log already. On JDK 22 jvector has an experimental interface that scores a vector where it lies, here in the mapped log; without it each score copies the vector first | **now**, when row 11.4 of the [plan](IMPLEMENTATION-PLAN.md) has shown that it scores right and not slower. Else they stay on heap, and the budget holds them as today |
-| Codes of a graph under construction | heap | 384 | only with a score function of the index for the construction, as jvector's takes its own heap object. Its speed is not known | later |
+| **Vectors of the recent graph** | heap | 6,144 | yes. On JDK 22 jvector has an experimental interface that scores a vector at an address, in any byte order and without an alignment; without it each score copies the vector first | **now**, to a native buffer that is filled when the vector is appended, when row 11.4 of the [plan](IMPLEMENTATION-PLAN.md) has shown that it scores right and not slower. Else they stay on heap, in the budget as today |
+| Stored vectors of the recent graph | new, native buffer | 1,568 | yes: the index scores them itself | **now** |
+| Codes of a graph under construction | heap, in pieces of at most 1 MB | 384 | only with a score function of the index for the construction, as jvector's takes its own heap object. Its speed is not known | later |
 | Graph under construction, and that of the recent vectors | heap | 387 measured, 25 more for the maps of the groups | no: neighbours are Java objects behind a class that jvector does not publish. It needs a change in jvector | later |
 | Live set, node bits | heap | 1 bit each | yes | no: too small |
 | Id, key and place of each recent vector, its hash | heap | about 200 | yes, with a table of our own | no: bounded by the recent graph |
@@ -1497,18 +1527,21 @@ array cannot.
 
 - **One owner and a count.** A buffer or a mapping belongs to a segment, a recent graph or a search. It is freed when
   the last view or search that holds it is released, as the files of the segments are, never by a timeout.
-- **A limit**: `vector_native_space`, 1/32 of the heap by default. It holds the records that searches keep and the
-  buffers of freezes and compactions. A search that gets no room in time answers `INDEX_OVERLOADED`; a compaction waits.
-  Mapped files are not in it.
-- **Metrics**: `VectorNativeBytes`, and `VectorMappedBytes` for the mapped logs of the recent graphs.
-  `VectorCodesUnlockedBytes` stays.
+- **Never from a mapped file.** A vector is scored in place only from memory that cannot fail a read. When a page of a
+  mapped file cannot be read, the operating system stops a process that reads it from native code; so a bad disk would
+  stop the node, where it must fail one store.
+- **A limit**: `vector_native_space`, 1/16 of the heap by default, 1.9 GB of 31. It holds the vectors of the recent
+  graphs, 7.7 KB each in both forms, at most 1.2 GB for 157,000, the records that searches keep and the buffers of
+  freezes and compactions. A search that gets no room in time answers `INDEX_OVERLOADED`; a compaction waits, and so
+  does an insertion, whose vector stays in the queue. Mapped files are not in it.
+- **Metrics**: `VectorNativeBytes`. `VectorCodesUnlockedBytes` stays.
 
 **Later, when a measurement asks for it.** Row 11.13 measures the heap in use and the pauses of the garbage collector
 while a full segment is built and while the recent graph is full, on JDK 22:
 
 | Measured | Then |
 | :--- | :--- |
-| A compaction of a full segment makes pauses over 200 ms more frequent, or keeps the heap above 85% | first a lower `vector_compaction_space`. Then the codes of the construction outside the heap: with the same budget a segment could hold 15 million vectors |
+| A compaction of a full segment makes pauses over 200 ms more frequent, or keeps the heap above 85% | first a lower `vector_compaction_space`. Then the codes of the construction outside the heap: with the same budget a segment could hold 7.6 million vectors |
 | Segments of 20 million or more are needed, as for 5 billion vectors | the neighbours outside the heap too: a change in jvector, or its compactor with budgets that can be set, and a format that gives it what it needs |
 
 #### Heap
@@ -1517,17 +1550,17 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 
 | On heap | Bounded by | Size |
 | :--- | :--- | :--- |
-| Recent graphs, including a frozen one until its segment has replaced it **and** the last view with it is released: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector; the map from hash to node. 0.5 KB with the vectors in the mapped log, above; the budget then holds more of them, and the size of a freeze stays what it is with 6.6 KB. A vector that shares a node takes its id, token, key, bit and places in the maps and the list: about 0.2 KB (calculated) | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
+| Recent graphs, including a frozen one until its segment has replaced it **and** the last view with it is released: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector; the map from hash to node. 0.5 KB with the vectors in native memory, above; the size of a freeze stays what it is with 6.6 KB, since the native memory is then the limit. A vector that shares a node takes its id, token, key, bit and places in the maps and the list: about 0.2 KB (calculated) | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
 | Insert queues: a log position per vector, 32 bytes | `vector_insert_queue` per store; counted in `vector_recent_space` | 160 KB per store |
 | Bulk path | nothing per queued vector: the log is a file | |
-| Graph construction for compaction and bulk segments: graph, codes and id order of the output | `vector_compaction_space`, 1/4 of the heap; a task that does not fit waits | 7.75 GB: 5.8 GB for one full segment, and the reserve for small ones. Used only while they run |
+| Graph construction for compaction and bulk segments: graph, codes and id order of the output | `vector_compaction_space`, 1/8 of the heap; a task that does not fit waits | 3.9 GB: 2.9 GB for one full segment, and the reserve for small ones. Used only while they run |
 | Training of a codebook: the sample as `float` vectors, counted twice | `vector_compaction_space`; the sample is reduced when it would take more than half of it | 0.8 GB for 64,000 vectors, during the training |
 | Live set | 1 bit per stored vector, that is live vectors / (1 − dead fraction), twice that during a liveness pass, a copy for the inputs of a running compaction, and the changed pages of older versions that a search or a kept view still uses. No budget: it is counted with the live-document bitsets of Lucene ([section 6.7](04-WRITE-PATH.md)), in their metric and in the startup check | 20 MB for 125 million live vectors with 20% dead, 40 MB during a pass |
 | Node bits | the pages that differ from those of the live set, only in segments with shared nodes; counted with the live set | at most as much as the live set |
 | Ids set aside | 1 million per store | at most 16 MB per store |
 | Ids replaced since the last commit of their shard, 16 bytes each | 1/64 of `vector_recent_space`, for the node; beyond it the longest list becomes a held range (durability rule 2) | at most 16 MB: 1 million ids |
 | Ids that wait for a refresh, and those that they replace | the maps of the recently written keys, in `version_map_space` ([section 6.3](04-WRITE-PATH.md)) | |
-| Codebooks | one per version (`memory`), one per open segment (`disk`), 2 MB each with PQ | a few MB; 54 MB for 27 segments |
+| Codebooks | one per version (`memory`), one per open segment (`disk`), 2 MB each with PQ | a few MB; 98 MB for 49 segments |
 | Filters: runs of ids, lists of ordinals, bitmaps of 1 bit per stored vector; the runs of a liveness pass | `vector_filter_space`, 1/64 of the heap, node-wide | 0.5 GB: 25 bitmaps over a whole node of 125 million vectors, or 13 while they are built |
 | Per search: score tables per codebook, buffers, candidates | the queries admitted | about 0.5 MB per query |
 | Searchers: one per search thread, similarity function and graph kind, moved between graphs with `setView` | jvector keeps the capacity of its largest search; a pooled searcher whose `ramBytesUsed()` passes 1 MiB is dropped after the search | at most 1 MiB per thread |
@@ -1535,9 +1568,9 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 The records that a search keeps for the second scores are in direct memory: with 64 search threads 20 MB, 72 MB with
 `traversal_codes: disk`, more for beams above 64.
 
-**The sum is high.** With these budgets and Cassandra's memtables 79% of a 31 GB heap is given away, before the state of
-the readers, which has no budget. [Section 20](09-OPERATIONS.md) has the table, the check at startup, and what to lower
-first.
+**The sum is high.** With these budgets and Cassandra's memtables 66% of a 31 GB heap is given away; with the state of
+the readers at its limit and Cassandra's requests in flight 89%. [Section 20](09-OPERATIONS.md) has the table, the check
+at startup, and what to lower first.
 
 #### What is measured, and the targets
 
@@ -1546,7 +1579,7 @@ frozen. A target that is missed is a decision to take, not a detail:
 
 | Measure | Target |
 | :--- | :--- |
-| Recall@10 and recall@100 at the default settings, 768, 1,536 and 3,072 dimensions, cosine and dot product on unit-length vectors, both modes of `traversal_codes`, with and without `source_model`, after one and after four rebuilds from stored vectors, at 2 million vectors in a segment and at 8 million or more. Both the answer of the replica and the rows of the coordinator | at least 0.95 for the rows, and after four rebuilds not more than 0.005 below one |
+| Recall@10 and recall@100 at the default settings, 768, 1,536 and 3,072 dimensions, cosine and dot product on unit-length vectors, both modes of `traversal_codes`, with and without `source_model`, after one and after four rebuilds from stored vectors, each with a new codebook, at 2 million vectors in a segment and at 8 million or more. **The reference is a graph of the same vectors whose codes, codebook and groups were made from the full vectors.** Both the answer of the replica and the rows of the coordinator | at least 0.95 for the rows, and after one and after four rebuilds at most 0.005 below the reference. More stops the freeze |
 | The same, `dot_product` on vectors that are not unit length, negative similarities included | no target: the measured recall is published |
 | The same with data loaded in the order of its topics, so that results concentrate in one segment | at least 0.95 |
 | Recall@10 under filters of 0.1, 1, 5, 20 and 50%, independent of the query and opposed to it | at least 0.90; for a filter opposed to the query, on a node where the matches to scan fit `vector_stopped_scan_codes`, else the client has the warning |
@@ -1555,11 +1588,11 @@ frozen. A target that is missed is a decision to take, not a detail:
 | The nearest rows inside a group of almost equal live vectors, in one node and in many | no target: published, with the similarity of the rows returned beside that of the nearest ones. Prototype 7.12 had 0.4 to 0.6 with a node for each: codes and walk cannot tell them apart |
 | All the rows above with the recent graph as it is searched, before `cleanup()` of jvector has run | the same |
 | Pages and bytes read, CPU and time per query, on data 10 times larger than memory, 1, 16 and 64 threads, both modes | within 1.5 times the cost model |
-| Latency at `LIMIT 10` on 125 million vectors per node, without a filter, at **half of the maximum rate**: about 120 queries per second per rack on 24 nodes | 99th percentile under 100 ms |
-| The maximum rate, and the latency of filtered queries at 0.1, 1, 5, 20 and 50% | no target: published as measured. A filter that keeps 5% costs about 0.8 s of CPU per node and may not meet the target above |
+| Latency at `LIMIT 10` on 125 million vectors per node, without a filter, at **half of the maximum rate**: about 65 queries per second per rack on 24 nodes | 99th percentile under 100 ms |
+| The maximum rate, and the latency of filtered queries at 0.1, 1, 5, 20 and 50% | no target: published as measured. A filter that keeps 5% costs about 1.2 s of CPU per node and may not meet the target above |
 | A day of inserts, compaction and searches together; a day of changed vectors, spread evenly; a day of deletes; all with `vector_compaction_dead_percent` 20 | the three sustained rates above, measured on a server, with a stable number of segments |
 | Versions of the live set, node bits and lookups of a refresh, with 1,000 changed vectors per second and 64 searches at a time, also with many lists touched by each refresh | no target: compared with the figures above, those of a simulation |
-| Number of small segments after a build beside live writes, and while a full segment is built, about 50 minutes | about 6, as in the cost model |
+| Number of small segments after a build beside live writes, and while a full segment is built, about 25 minutes | about 6, as in the cost model |
 | Heap in use and pauses of the garbage collector, with the recent graph full and during the compaction of a full segment, on JDK 22 | no pause over 500 ms, and no more often over 200 ms than without vectors. Beyond, "Later, when a measurement asks for it", above |
 | Bytes written by freezes and merges for each byte of vector written; time of a merge for each size; CPU of the exact similarity for `$binary` and for numbers | no target: published |
 | Heap of the live set and of a filter after many updates of few rows, mixed with inserts of rows that never change: ids allocated 100 times the live vectors | 1 bit per stored vector, whatever number of ids was allocated |
@@ -1820,14 +1853,14 @@ Step 2 has two exceptions:
 - **The ranks are given when both lists are complete**: each has its candidates, or no replica has more or may be asked
   for more. A row that is dropped moves all those after it, so nothing can be sent earlier. **Up to the sum of the
   candidates in rows is read, whatever the `LIMIT`**, the extra rows of the vector side, and those that no longer match:
-  110 by default.
+  110 by default in most cases, at most 120.
 - **The vector side reads its extra rows too** (section 14.2): 60 rows for 50 candidates. They are put in the order of
-  their exact similarity, and only the first 50 enter the list and get a rank. The others are in the answer only when
-  the text brought them.
+  their exact similarity, and only the first 50 enter the list and get a rank. By the stop rule a union has at most the
+  candidates of both sides + 2 × the extra rows. The others are in the answer only when the text brought them.
 - **Memory.** The entries of both sides and the rows of the union are held within one `search_merge_space`, 64 MiB by
-  default: 220 rows, the most that two sides of 100 read, fit up to 305 KB each on average (calculated). A row in both
-  lists counts once. Unlike the rows of a vector sort, all of them count, since a low `LIMIT` returns few of those that
-  were read.
+  default: 240 rows, the most that two sides of 100 read at the default settings, fit up to 279 KB each on average, and
+  the 300 of 50% extra rows up to 223 KB (calculated). A row in both lists counts once. Unlike the rows of a vector
+  sort, all of them count, since a low `LIMIT` returns few of those that were read.
 - **Time and admission.** One deadline, the range timeout, for both sides and the reads, and one place in
   `search_max_statements`.
 

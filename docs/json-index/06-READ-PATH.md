@@ -475,8 +475,9 @@ such entry, and a count reads only the rows of the documents that the index cann
    position; one that lies before the start of the page is dropped. Only the best `skip + LIMIT` verified rows are kept
    (below, `LIMIT` stands for that sum), and those to skip only until no entry can precede them: of these the position
    alone is kept, and one that turns out to be of the page, since a row read later precedes it, is read again. Whatever
-   lies after the `LIMIT`-th one, a verified row or an entry, is dropped at once, since that row can only move earlier.
-   The key of a verified row stays among the keys seen.
+   lies after the `LIMIT`-th one, a verified row or an entry, is dropped at once, since that row can only move earlier;
+   for a vector sort nothing is dropped before the stop rule of [section 14.2](07-SEARCH.md) holds, as its extra rows
+   are among these. The key of a verified row stays among the keys seen.
 4. **Stop** when `LIMIT` rows are verified and neither the frontier nor any entry still to verify lies before the
    `LIMIT`-th verified row; or when every attempt is exhausted and every entry verified. The first `LIMIT` verified
    rows, in order of recomputed position and without the first `skip`, are the answer.
@@ -568,14 +569,14 @@ such entry, and a count reads only the rows of the documents that the index cann
   `LIMIT` for a stop in silence. Until row 11.10c of the plan is built, and when the replica had no place to keep its
   views, a BM25 search is continued from the start too. For a search from the start the largest request is
   `search_max_limit` entries, up to which each one asks for four times as many, for a vector search `vector_max_limit`
-  plus its margin: when that is not enough the rows verified are returned, with a warning. A BM25 row is verified at the
-  score of its entry, a vector row at its exact similarity, computed from the row ([section 14](07-SEARCH.md)). A hybrid
-  sort runs this merge once for each side, over the same requests ([section 14.3](07-SEARCH.md)). A BM25 request may
-  take 1 KiB for each entry; a replica whose entries need more, because of long keys, says so (`ENTRIES_THAT_FIT`), and
-  is asked again, when the page needs more of them, with half of the bytes that the statement has left, divided among
-  the replicas asked together; the other half is for the rows of the entries. If they do not fit either, a search that
-  is continued from the start is refused as one that needs more than `search_merge_space`, since a new one would give
-  the same entries.
+  plus its extra rows and its margin: when that gives fewer rows than the `LIMIT`, the rows verified are returned, with
+  a warning. A BM25 row is verified at the score of its entry, a vector row at its exact similarity, computed from the
+  row ([section 14](07-SEARCH.md)). A hybrid sort runs this merge once for each side, over the same requests ([section
+  14.3](07-SEARCH.md)). A BM25 request may take 1 KiB for each entry; a replica whose entries need more, because of long
+  keys, says so (`ENTRIES_THAT_FIT`), and is asked again, when the page needs more of them, with half of the bytes that
+  the statement has left, divided among the replicas asked together; the other half is for the rows of the entries. If
+  they do not fit either, a search that is continued from the start is refused as one that needs more than
+  `search_merge_space`, since a new one would give the same entries.
 - **There is no limit on the number of rounds, but one on the rows read**: `search_max_limit` and ten for each row
   wanted, per page. Stale entries at the head of a sort cost rounds, not a failure, up to there. The rows of documents
   that the index cannot decide on, such as those with a string longer than `max_exact_bytes`, are read beside them, up
