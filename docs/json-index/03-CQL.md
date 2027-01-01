@@ -387,7 +387,7 @@ Each object of the array has one member.
 | `1` or `-1` | by a sort path, in the order listed; a path appears once |
 | string | BM25 on a path with an analyzer (section 5.5); an error on any other path. It returns the rows with **any** word of the string; a `$match` in the filter requires all of them ([section 14.1](07-SEARCH.md)). At most `search_max_sort_words` tokens, 64 by default, repeated ones included; the error names the setting |
 | object, under the key `$search` | BM25 over one or more paths with analyzers, with a weight for each (below). Designed, not built: phase 6 |
-| array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index. The path chooses the index when the table has several |
+| array of numbers, or `{"$binary": "<base64 of big-endian float32>"}` | vector search on the path of a vector index. The path chooses the index when the table has several. The rows come in the order of their exact similarity; which rows they are is approximate ([section 14.2](07-SEARCH.md)) |
 | object, under the key `$hybrid` | a text and a vector together: `{"$hybrid": {"<text path>": "<text>", "<vector path>": <vector>}}`. Exactly one of each, on any two paths, in the form that each has as a sort of its own. The rows of both are ordered by their places in the two lists ([section 14.3](07-SEARCH.md), with all the refusals). Designed, not built: phase 6 |
 
 The query vector follows the rules of a stored vector ([section 14.2](07-SEARCH.md)): exact length, finite components of

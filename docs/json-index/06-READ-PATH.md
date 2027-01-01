@@ -670,7 +670,7 @@ and no rule for a cluster where only some nodes know a field.
 | entries | for each side of the request, as are the bound and the notes, in order: sort key of each path or score; token; key; vector id for a vector search; for a sort, the mark **out of place**: the index of the replica has the document at another position, or without a sort key |
 | bound | "exhausted", or a position. It can lie **after** the last entry, when the replica examined and dropped the following ones. With the note "search stopped", "exhausted" means that the replica cannot find more, not that there is no more |
 | partial result | of a count or an aggregation (section 11), with the documents that could contribute only in part |
-| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by `vector_max_visits` or the deadline before it found the entries asked for; in a hybrid sort the deadline is a failure instead ([section 14.2](07-SEARCH.md)) |
+| notes | code and count, turned into client warnings: documents without a usable sort key or score that were left out; "search stopped": a vector search ended by the deadline, by `vector_max_visits` without a scan of the segment after it, or by too many expired documents, also when it found the entries asked for; in a hybrid sort the deadline is a failure instead ([section 14.2](07-SEARCH.md)) |
 | counters | segments, documents visited, rows read, time queued, time searching: for tracing and metrics |
 
 | | |
