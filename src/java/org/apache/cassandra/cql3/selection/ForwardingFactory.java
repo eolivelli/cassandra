@@ -96,6 +96,12 @@ abstract class ForwardingFactory extends Factory
     }
 
     @Override
+    public boolean isConstantSelectorFactory()
+    {
+        return delegate().isConstantSelectorFactory();
+    }
+
+    @Override
     boolean areAllFetchedColumnsKnown()
     {
         return delegate().areAllFetchedColumnsKnown();

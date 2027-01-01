@@ -28,8 +28,11 @@ import org.apache.cassandra.db.marshal.LongType;
 import org.apache.cassandra.db.marshal.UTF8Type;
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.index.Index;
+import org.apache.cassandra.index.json.model.DocumentProjection;
+import org.apache.cassandra.index.json.model.InvalidJsonException;
 import org.apache.cassandra.index.sai.analyzer.JSONAnalyzerParser;
 import org.apache.cassandra.index.sai.analyzer.LuceneAnalyzer;
+import org.apache.cassandra.transport.ProtocolVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 import org.apache.lucene.analysis.Analyzer;
 
@@ -40,6 +43,7 @@ public abstract class IndexFcts
         functions.add(new SAIAnalyzeFunction());
         functions.add(new IndexCountFunction());
         functions.add(new IndexScoreFunction());
+        functions.add(new JsonProjectFunction());
     }
 
     /**
@@ -76,6 +80,71 @@ public abstract class IndexFcts
         public ByteBuffer execute(Arguments arguments) throws InvalidRequestException
         {
             throw new InvalidRequestException(name().name + " can only be in the selection of a SELECT");
+        }
+    }
+
+    /**
+     * The part of a JSON document that a projection wants, see {@link DocumentProjection}. It is computed from the
+     * argument by the coordinator, and needs no index.
+     */
+    private static final class JsonProjectFunction extends NativeScalarFunction
+    {
+        private static final int PROJECTION = 1;
+
+        private JsonProjectFunction()
+        {
+            super("json_project", UTF8Type.instance, UTF8Type.instance, UTF8Type.instance);
+        }
+
+        /**
+         * The projection is parsed when the argument is set: a constant or a bound value once for all the rows.
+         */
+        @Override
+        public Arguments newArguments(ProtocolVersion version)
+        {
+            return new FunctionArguments(version,
+                                         ArgumentDeserializer.NOOP_DESERIALIZER,
+                                         (protocolVersion, buffer) -> parse(buffer));
+        }
+
+        @Override
+        public void validateConstantArgument(int position, ByteBuffer value) throws InvalidRequestException
+        {
+            if (position == PROJECTION)
+                parse(value);
+        }
+
+        private DocumentProjection parse(ByteBuffer projection)
+        {
+            if (projection == null)
+                throw new InvalidRequestException("Function " + name +
+                                                  " requires a non-null projection (2nd argument)");
+            try
+            {
+                return DocumentProjection.parse(projection);
+            }
+            catch (InvalidJsonException e)
+            {
+                throw new InvalidRequestException("Function " + name + ": invalid projection: " + e.getMessage(), e);
+            }
+        }
+
+        @Override
+        public ByteBuffer execute(Arguments arguments) throws InvalidRequestException
+        {
+            ByteBuffer document = arguments.get(0);
+            if (document == null || !document.hasRemaining())
+                return null;
+
+            DocumentProjection projection = arguments.get(PROJECTION);
+            try
+            {
+                return projection.apply(document);
+            }
+            catch (InvalidJsonException e)
+            {
+                throw new InvalidRequestException("Function " + name + ": invalid document: " + e.getMessage(), e);
+            }
         }
     }
 

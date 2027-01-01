@@ -142,6 +142,10 @@ abstract class AbstractFunctionSelector<T extends Function> extends Selector
             if (factories.doesAggregation())
                 throw new InvalidRequestException("aggregate functions cannot be used as arguments of aggregate functions");
         }
+        else
+        {
+            validateConstantArguments((ScalarFunction) fun, factories);
+        }
 
         return new Factory()
         {
@@ -252,6 +256,20 @@ abstract class AbstractFunctionSelector<T extends Function> extends Selector
                     factory.addFetchedColumns(builder);
             }
         };
+    }
+
+    private static void validateConstantArguments(ScalarFunction fun, SelectorFactories factories)
+    {
+        int position = 0;
+        for (Factory factory : factories)
+        {
+            if (factory.isConstantSelectorFactory())
+            {
+                Selector constant = factory.newInstance(QueryOptions.DEFAULT);
+                fun.validateConstantArgument(position, constant.getOutput(QueryOptions.DEFAULT.getProtocolVersion()));
+            }
+            position++;
+        }
     }
 
     protected AbstractFunctionSelector(Kind kind, ProtocolVersion version, T fun, List<Selector> argSelectors)

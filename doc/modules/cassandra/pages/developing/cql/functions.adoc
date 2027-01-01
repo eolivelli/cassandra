@@ -317,6 +317,26 @@ sai_analyze('johnny apples seedlings',
 ----
 Will return `['johnni', 'appl', 'seedl']`
 
+====== `json_project`
+
+The `json_project` function returns a part of a JSON document stored in a `text` value. Its arguments are the document,
+which must be a JSON object, and a projection with the paths to include or the paths to leave out:
+
+[source,cql]
+----
+SELECT json_project(doc, '{"name": 1, "address.city": 1}') FROM products;
+SELECT json_project(doc, '{"reviews": 0, "tags": {"$slice": 2}}') FROM products;
+----
+
+A projection cannot both include and leave out paths. The member `_id` of the document is returned unless the projection
+has `"_id": 0`, and the members `$vector`, `$vectorize` and `$lexical` only when it includes them by name. A path applies
+to every element of an array. `$slice` returns the first elements of an array, the last ones with a negative number, or,
+with `[skip, count]`, `count` elements after the first `skip`. `{"*": 1}` is the whole document, without the white space
+between its values.
+
+The function returns null when the document is null or empty. An invalid projection or document is an error. The
+coordinator computes the function: it makes the response to the client smaller, not what is read by the replicas.
+
 
 [[vector-functions]]
 ===== Vector functions

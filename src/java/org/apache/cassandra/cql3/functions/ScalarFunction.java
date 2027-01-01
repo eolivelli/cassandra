@@ -19,6 +19,7 @@ package org.apache.cassandra.cql3.functions;
 
 import java.nio.ByteBuffer;
 import java.util.List;
+import javax.annotation.Nullable;
 
 import org.apache.cassandra.exceptions.InvalidRequestException;
 import org.apache.cassandra.transport.ProtocolVersion;
@@ -40,6 +41,18 @@ public interface ScalarFunction extends Function
     default boolean isMonotonic()
     {
         return false;
+    }
+
+    /**
+     * Checks an argument that is a constant of the statement. It is called when a statement with the function in its
+     * selection is prepared, so that the client gets the error then and not from each execution.
+     *
+     * @param position the position of the argument
+     * @param value the constant, {@code null} for a null literal
+     * @throws InvalidRequestException if this function cannot be applied to this argument
+     */
+    default void validateConstantArgument(int position, @Nullable ByteBuffer value) throws InvalidRequestException
+    {
     }
 
     /**

@@ -74,6 +74,12 @@ public class TermSelector extends Selector
                mapping.addMapping(resultColumn, (ColumnMetadata)null);
             }
 
+            @Override
+            public boolean isConstantSelectorFactory()
+            {
+                return term instanceof Term.Terminal;
+            }
+
             public Selector newInstance(QueryOptions options)
             {
                 return new TermSelector(term.bindAndGet(options), type);

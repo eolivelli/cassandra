@@ -204,6 +204,18 @@ public abstract class Selector
         }
 
         /**
+         * Checks if the selectors created by this factory have a value that is known when the statement is prepared:
+         * that of a term without bind markers or function calls.
+         *
+         * @return <code>true</code> if the value does not depend on the options of the query nor on the rows,
+         * <code>false</code> otherwise.
+         */
+        public boolean isConstantSelectorFactory()
+        {
+            return false;
+        }
+
+        /**
          * Returns the name of the column corresponding to the output value of the selector instances created by
          * this factory.
          *
