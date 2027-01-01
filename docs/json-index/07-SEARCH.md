@@ -579,29 +579,39 @@ ids. A segment without shared nodes has no such file.
 | Graph | Rule |
 | :--- | :--- |
 | Recent graph, and the segment frozen from it | **the same bytes**: the hash `_vvh` is looked up in a map of the recent graph, then the bytes are compared. This graph is built with the vectors themselves, which tell almost equal ones apart |
-| Output of a compaction, bulk segment | the same stored bytes, and besides **the same code, when the vectors really are almost equal**: a similarity of at least 0.999 on the scale (1 + cosine) / 2, a cosine of 0.998, with the vector of the node. These graphs are built with the codes, where such vectors are copies |
+| Output of a compaction, bulk segment | the same stored bytes, and besides **the same code, when the vectors really are almost equal**: a similarity of at least 0.995 on the scale (1 + cosine) / 2, a cosine of 0.99, with the vector of the node. These graphs are built with the codes, where such vectors are copies |
 
-- A model can give one text two vectors that are not quite equal. In a graph built with the codes, 1,000 of them at the
-  beginning of a segment brought the recall of ordinary queries to between 0.5 and 0.9, by the sample (prototype 7.12
-  and a repetition of it). With one node for each **code**, and no test of the similarity, it was 0.98.
-- **The rule joins less than that**: pairs of at least 0.999 on the scale, a cosine of 0.998. Vectors at 0.9987 to a
-  common centre are at about 0.9974 to one another, so they mostly keep nodes of their own, and **the random order of
-  insertion is what protects them** ("Graph compaction", below): one measurement gave a recall of 0.97 for ordinary
-  queries and 0.99 for those near the group when it is rejected, with 1,000 of 100,000 vectors. One live row among many
-  such vectors is not measured. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) measures this group, and chooses
-  between 0.999 on the scale, a cosine of 0.998, and 0.998 on the scale, a cosine of 0.996 and a squared distance of
-  0.008. The second joins these pairs, the first does not. A lower value does not make an answer wrong, since each
-  vector is scored with its own, but makes more choices approximate.
-- **The error of the stored vectors in this test.** The 0.999 is measured on them. For a pair at a cosine of 0.998,
-  which is 0.002 below 1, they lower it by 0.00003 to 0.00006 (400 made vectors of 384 and 1,536 dimensions, also with
-  one large component). Without the search of the curve it was up to 0.00075, over a third of the limit. So the test
-  keeps apart a few pairs that are just over the limit, up to 3% of the distance; a pair kept apart costs a node, and no
-  answer. Row 11.13a measures it on real vectors.
-- The 0.999 is a constant, on the scale of `similarity_cosine`, which is (1 + cosine) / 2: a cosine
-  of 0.998. Where the similarity depends on the length (`euclidean`, and `dot_product` on vectors that are not unit
-  length), the squared distance must be at most 0.004 of the squared length of the vector of the node: on unit-length
-  vectors the two tests are the same. With few dimensions or a small code, one code can join vectors that are really
-  different, and this test keeps them apart.
+- **Almost equal vectors are protected by the random order of insertion, not by the groups.** A model could give one
+  text two vectors that are not quite equal. They have one code only when the codebook was trained with them, and it is
+  usually older. 1,000 to 10,000 of them, at the beginning of a segment of 100,000, with a codebook trained before
+  (prototype 7.12), and with a node for each code:
+
+  | Order of insertion | Recall of ordinary queries | Of queries near the group, when it is rejected |
+  | :--- | :--- | :--- |
+  | as they arrived | down to 0.85 | down to 0.74 |
+  | **random** | 0.974 to 0.979 | 0.963 to 0.999, 0.90 in the worst sample |
+
+  So compactions and bulk segments insert their nodes in random order ("Graph compaction", below). A frozen segment
+  keeps the order of arrival: its graph is built with the vectors themselves, where such groups cost little.
+- **What the groups by code are for**: a group that has one code gets one node, so a walk visits it once and not once
+  for each vector. True copies need no more than the first rule.
+- **Why the similarity is tested.** Below 64 dimensions, or with very small codes, vectors that are really different can
+  share a code, down to a cosine of 0.06. From 64 dimensions on, with codes of the default size, no such pair was found
+  among 100,000 real vectors of two models.
+- **Why 0.995 on the scale, a cosine of 0.99.** A stricter limit splits what has one code: at 0.999 on the scale, a
+  cosine of 0.998, a group of 1,000 at a cosine of 0.9987 to its centre becomes 216 to 242 nodes, and at a cosine of
+  0.999 about 990. Inserted in the order of arrival, ordinary queries then have a recall of 0.68 to 0.77, and 0.66. At a
+  cosine of 0.99 it is 1 to 3 nodes. The price: where more vectors of a node are live than a search reads, those
+  returned can be 0.01 to 0.02 of cosine behind the nearest (estimated).
+- **The case is rare in real data.** Of 20,000 real vectors of one model none has another at a cosine of 0.99 or more.
+  Of 20,000 of a second model 44 have, 18 of them true copies. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) confirms
+  the limit or changes it, with 2 million vectors and almost equal ones that come from a model. That changes no format.
+- The 0.995 is a constant, on the scale of `similarity_cosine`, which is (1 + cosine) / 2: a cosine of 0.99. Where the
+  similarity depends on the length (`euclidean`, and `dot_product` on vectors that are not unit length), the squared
+  distance must be at most 0.02 of the squared length of the vector of the node: on unit-length vectors the two tests
+  are the same. It is measured on the stored vectors. These lower the cosine of an almost equal pair by 0.00003 to
+  0.00006 (made vectors of 384 and 1,536 dimensions, also with one large component), nothing beside the 0.01 of the
+  limit.
 - **First the bytes.** Vectors are grouped in the order of their id, so one input gives one result. One with the same
   bytes as another already grouped **always** joins its node, however many nodes its code has. Equal vectors have equal
   codes, so only a vector whose code was seen before is read and hashed for this, and then compared byte by byte. The
@@ -611,7 +621,7 @@ ids. A segment without shared nodes has no such file.
 - Hashes and codes find candidates. The bytes decide, never a hash alone.
 - **The fallback is the first rule everywhere**, if grouping by code does not hold with 2 million real vectors in a
   segment, and 8 million in one run ("What is measured, and the targets", below). Almost equal vectors then have a node
-  each in compactions too, and the format stays as it is.
+  each in compactions too, in random order as before, and the format stays as it is.
 
 **In the recent graph** a vector whose bytes are already there joins the list of that node and is not inserted. This
 costs about 1 µs, against about 3 ms for an insertion at 1,536 dimensions (prototype 7.12).
@@ -1120,7 +1130,7 @@ over the nodes whatever the order in which the data was loaded.
 | :--- | :--- |
 | `overquery(k)` | `max(1, 0.509 + 9.491 × k^-0.402)`, SAI's curve, × the source model's factor (1.5 when the code is smaller than a sixteenth of the vector) × `vector_rerank_factor` (default 1) |
 | `rerank_k` | `ceil(K × overquery(K))`: 72 for K = 22, 92 for 32, 379 for 244, 1,353 for 1,300. The entries among which the best K are chosen |
-| `c`, extra reads | at most `vector_shared_node_reads` ([section 20](09-OPERATIONS.md)): records read for the further vectors of shared nodes. The candidates themselves need no read: their records are kept from the walk |
+| `c`, further reads | `rerank_k`, or `vector_shared_node_reads` ([section 20](09-OPERATIONS.md)) when it is set, but at least K: records read for the further vectors of shared nodes, after one for each candidate |
 | Share of segment s | `k_s = min(K, max(10, ceil(2 × K × n_s / n)))`, n_s its live graph nodes, n those of all the segments of the node. The number is counted from the node bits when they are derived, and is part of the version |
 | Beam of segment s | `b_s = min(rerank_k, max(vector_segment_beam_min, ceil(k_s × overquery(k_s))))`, with `vector_segment_beam_min` = 64 |
 
@@ -1172,20 +1182,30 @@ in one segment, and step 3 finds that out. `"rerank_factor"` in the expression, 
    The best `rerank_k` candidates have their stored similarity from step 2, without a read. A node that lost its record
    meanwhile is read again, but for a walk that the deadline has stopped. Stored similarities are comparable across
    segments and nodes, whatever the codebooks. A candidate that has only the score of its code is not returned.
-   - **The further vectors of shared nodes.** A run is one read of a record, whatever its length, in groups of 16 in
-     parallel. The other runs of these candidates are read in turn, one of each shared node, then a second one of each,
-     **up to c of them**. When fewer than K entries have a score after that, the reading goes on until K have one, so
-     that every entry of the answer has the similarity of its own stored vector.
+   - **The further vectors of shared nodes.** A read is here that of one graph record, a page, for the stored vector in
+     it: full vectors are only in the rows. A run is one read, whatever its length, and reads go in groups of 16 in
+     parallel. First **one live and accepted vector of each candidate**: that of the node itself has its record from the
+     walk and needs no read, and a read is needed only where it is dead or not accepted. Then **up to c more, of the
+     other live and accepted vectors of these nodes, all those of the best node before the next one**. The best node is
+     the one whose first vector is the most similar.
+   - **Never in turn, one of each node.** With one large group and 64 candidates that gives one vector of the group, and
+     nine others that have nothing to do with the query, 0.45 of cosine behind (prototype 7.12). Best node first, with c
+     = `rerank_k`, gives ten of the group, at most 0.008 behind the nearest.
+   - Where every node has one vector nothing of this costs a read. At worst a search reads 2 × `rerank_k` records beyond
+     those of its walk: 144 for `LIMIT 10`.
    - **The best K entries** are returned, ties by token, then key bytes. They are taken run by run, from the best one
      on, and **runs with the same similarity are merged in the order of token, then key**: a boilerplate text has a run
      in most segments and one in the recent graph. Each entry is tested as in step 4 when it was not yet. At most K
      entries of a run are looked at, beside those that do not pass: one node with thousands of equal vectors gives its
      first K, which are the right ones.
-   - **Beyond c the choice among the almost equal vectors of one node is approximate**: one that was not read can be
-     nearer than one that is returned. This does not happen with vectors that are equal byte for byte, nor in the recent
-     graph, where a list has one run. A metric counts the searches that reached c.
-   - One search thus reads at most c + K records beyond those of its walk. The deadline holds for these reads too: past
-     it the replica answers with the entries that have a score, and the note.
+   - **Beyond that limit, which ids of one node are returned, and their order, is approximate: their vectors are almost
+     equal.** An entry whose vector was not read is not returned. The coordinator then puts the rows that it gets in
+     their exact order, which corrects the order and not the choice. This does not happen with vectors that are equal
+     byte for byte, nor in the recent graph, where a list has one run. A metric counts the searches that reached c.
+   - **The limit counts reads on the replica, not entries sent.** What goes to the coordinator is limited by K alone,
+     and one node can give all K.
+   - The deadline holds for these reads too: past it the replica answers with the entries that have a score, and the
+     note.
 
 **On the coordinator:** entries are merged by stored similarity, ties by token, then key bytes. The rows of the best
 ones are fetched by key in windows, the matcher is applied, and the **exact similarity is computed from the full vector
@@ -1391,7 +1411,8 @@ search threads. A tenant or category that is always filtered on is better served
 - **The nodes are inserted in random order**, in compactions and bulk segments. The ordinals do not change, and it costs
   nothing. In the order of arrival, vectors near one another at the beginning of a segment, which are not copies, lower
   the recall of the queries near them: 0.81 to 0.86 when they are rejected, against 0.99 and more in random order
-  (prototype 7.12). A freeze writes the graph as it was built, in the order of arrival.
+  (prototype 7.12). This order is also what protects almost equal vectors. A freeze writes the graph as it was built, in
+  the order of arrival.
 - **Not adopted: a different choice of neighbours.** With the factor alpha of 1.2 jvector keeps several copies in the 32
   places of a node. A wrapper around the scores of the build, which refuses a second neighbour that is almost equal to
   one already taken, gives about the same recall without shared nodes (measured apart from prototype 7.12). But the walk
@@ -1406,10 +1427,12 @@ search threads. A tenant or category that is always filtered on is better served
   compacted when one of **two fractions** passes its limit: that of its dead **graph nodes**,
   `vector_compaction_dead_percent` (20), or that of its dead **vectors**, `vector_compaction_dead_ids_percent` (50).
   Without shared nodes the two fractions are equal and the first limit decides. The dead vectors of a live node cost a
-  search nothing, so the first does not count them; the second gives their space back, about 1.3 KB each at 768
-  dimensions, which would otherwise never come back while one vector of the node lives. Vectors that are held count in
-  neither. It is dropped without a compaction when a compaction could leave out all of it (durability rule 2). The model
-  assumes full segments to be 75% full of live vectors.
+  search nothing, so the first does not count them; the second gives their space back, which would otherwise never come
+  back while one vector of the node lives. At 768 dimensions such a rebuild returns about 1.3 KB for each dead vector
+  (calculated, without full vectors) for 1.5 ms of CPU, one construction at most, where a dead node costs about 6 ms
+  (prototype 7.12); at 1,536 dimensions 2.5 KB for about 3 ms. With so little space to win the limit stays high, at 50.
+  Vectors that are held count in neither. It is dropped without a compaction when a compaction could leave out all of it
+  (durability rule 2). The model assumes full segments to be 75% full of live vectors.
 - A compaction copies the live bits of its inputs **once**, at its start. What changes meanwhile is applied to the
   output before it is published ("Publishing a segment", above). A freeze does the same.
 - **I/O** counts in `merge_throughput` of the data directory: compaction with the live merges, bulk segments with the
@@ -1583,7 +1606,7 @@ frozen. A target that is missed is a decision to take, not a detail:
 | The same, `dot_product` on vectors that are not unit length, negative similarities included | no target: the measured recall is published |
 | The same with data loaded in the order of its topics, so that results concentrate in one segment | at least 0.95 |
 | Recall@10 under filters of 0.1, 1, 5, 20 and 50%, independent of the query and opposed to it | at least 0.90; for a filter opposed to the query, on a node where the matches to scan fit `vector_stopped_scan_codes`, else the client has the warning |
-| Recall@10 with 1% of the rows sharing one vector, and with 1% of almost equal ones (cosine 0.9987 and more), **loaded first**; queries near them and far from them; the group live, rejected, and rejected but for one row. With and without shared nodes by code | ordinary queries at least 0.95, those near the group at least 0.90. The one live row always found among copies; among almost equal vectors that keep nodes of their own no target yet: not measured, set by row 11.13a of the plan |
+| Recall@10 with 1% of the rows sharing one vector, and with 1% of almost equal ones (cosine 0.9987 and more), **loaded first**; queries near them and far from them; the group live, rejected, and rejected but for one row. With and without shared nodes by code | ordinary queries at least 0.95, those near the group at least 0.90. The one live row always found among copies; among almost equal vectors that keep nodes of their own no target yet: set by row 11.13a of the plan |
 | Recall@10 with the 1,000 vectors nearest to the query rejected, none of them copies, at a beam of 128 (`"rerank_factor": 2`) | 0.90. Prototype 7.12 had 0.94 on 100,000 vectors. **At the default beam of 64 it had 0.88**, so this target needs `"rerank_factor": 2` in the query |
 | The nearest rows inside a group of almost equal live vectors, in one node and in many | no target: published, with the similarity of the rows returned beside that of the nearest ones. Prototype 7.12 had 0.4 to 0.6 with a node for each: codes and walk cannot tell them apart |
 | All the rows above with the recent graph as it is searched, before `cleanup()` of jvector has run | the same |
