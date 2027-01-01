@@ -544,23 +544,24 @@ ids. A segment without shared nodes has no such file.
 | Graph | Rule |
 | :--- | :--- |
 | Recent graph, and the segment frozen from it | **the same bytes**: the hash `_vvh` is looked up in a map of the recent graph, then the bytes are compared. This graph is built with the vectors themselves, which tell almost equal ones apart |
-| Output of a compaction, bulk segment | the same bytes, and besides **the same code, when the vectors really are almost equal**: a similarity of at least 0.999 with the vector of the node. These graphs are built with the codes, where such vectors are copies |
+| Output of a compaction, bulk segment | the same bytes, and besides **the same code, when the vectors really are almost equal**: a similarity of at least 0.999 on the scale (1 + cosine) / 2, a cosine of 0.998, with the vector of the node. These graphs are built with the codes, where such vectors are copies |
 
 - A model can give one text two vectors that are not quite equal. In a graph built with the codes, 1,000 of them at the
   beginning of a segment brought the recall of ordinary queries to between 0.5 and 0.9, by the sample (prototype 7.12
   and a repetition of it). With one node for each **code**, and no test of the similarity, it was 0.98.
-- **The rule joins less than that**: pairs of a cosine of 0.998 and more. Vectors at 0.9987 to a common centre are at
-  about 0.9974 to one another, so they mostly keep nodes of their own, and **the random order of insertion is what
-  protects them** ("Graph compaction", below): one measurement gave a recall of 0.97 for ordinary queries and 0.99 for
-  those near the group when it is rejected, with 1,000 of 100,000 vectors. One live row among many such vectors is not
-  measured. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) measures this group, and chooses between 0.999 and 0.998 on
-  the scale below. A lower value does not make an answer wrong, since each vector is scored with its own, but makes more
-  choices approximate.
+- **The rule joins less than that**: pairs of at least 0.999 on the scale, a cosine of 0.998. Vectors at 0.9987 to a
+  common centre are at about 0.9974 to one another, so they mostly keep nodes of their own, and **the random order of
+  insertion is what protects them** ("Graph compaction", below): one measurement gave a recall of 0.97 for ordinary
+  queries and 0.99 for those near the group when it is rejected, with 1,000 of 100,000 vectors. One live row among many
+  such vectors is not measured. Row 11.13a of the [plan](IMPLEMENTATION-PLAN.md) measures this group, and chooses
+  between 0.999 on the scale, a cosine of 0.998, and 0.998 on the scale, a cosine of 0.996 and a squared distance of
+  0.008. The second joins these pairs, the first does not. A lower value does not make an answer wrong, since each
+  vector is scored with its own, but makes more choices approximate.
 - The 0.999 is a constant, and is measured on the full vectors, on the scale of `similarity_cosine`, which is (1 +
-  cosine) / 2. Where the similarity depends on the length (`euclidean`, and `dot_product` on vectors that are not unit
-  length), the squared distance must be at most 0.004 of the squared length of the vector of the node: on unit-length
-  vectors the two tests are the same. With few dimensions or a small code, one code can join vectors that are really
-  different, and this test keeps them apart.
+  cosine) / 2: a cosine of 0.998. Where the similarity depends on the length (`euclidean`, and `dot_product` on vectors
+  that are not unit length), the squared distance must be at most 0.004 of the squared length of the vector of the node:
+  on unit-length vectors the two tests are the same. With few dimensions or a small code, one code can join vectors that
+  are really different, and this test keeps them apart.
 - **First the bytes.** Vectors are grouped in the order of their id, so one input gives one result. One with the same
   bytes as another already grouped **always** joins its node, however many nodes its code has. Equal vectors have equal
   codes, so only a vector whose code was seen before is read and hashed for this, and then compared byte by byte. Only
@@ -578,7 +579,7 @@ costs about 1 µs, against about 3 ms for an insertion at 1,536 dimensions (prot
   while it reads the list, and the freeze sorts it.
 - When two threads insert the same vector at once the map decides which one makes the node. The other copies wait in the
   insert queue, where every search scores them, until that node is in the graph. When its insertion fails it is taken
-  out of the map, and the next copy makes the node.
+  out of the map, and the next copy makes the node. The vector that failed stays in the queue and is tried again.
 - A recent graph also freezes when its log has **a quarter of the vectors that a segment may have**: copies take little
   heap, and the log holds them all. A full segment would never be compacted for its tier, and would keep its order of
   arrival and its groups by bytes only. One of a quarter belongs to a tier that is compacted.
@@ -1070,8 +1071,10 @@ in one segment, and step 3 finds that out. `"rerank_factor"` in the expression, 
      come before the last one that passed, or fewer than `rerank_k` passed in all. It is a new search with beam `min(4 ×
      b_s, rerank_k + e)`, `e` being the candidates of the segment that did not pass, because a jvector search belongs to
      one thread and cannot be resumed after it is closed. A segment whose beam was that large already does not qualify.
-     **A segment that was scanned is not walked or scanned again**: a scan keeps its best `max(4 × b_s, rerank_k)`
-     nodes, and step 4 takes more of them. Repeat steps 3 and 4 until none does, at most three times.
+     **A segment that was scanned is not walked again, nor scanned again for this K or for 4 times this K**: a scan
+     keeps its best nodes for the largest beam that these can ask for, `rerank_k` of 4 × K, 16 bytes each, and step 4
+     takes more of them. Only a search with a still larger K scans again, within what is left of the budget ("Limits of
+     a traversal", below). Repeat steps 3 and 4 until none does, at most three times.
    - When K or more entries are left after that, but fewer than `rerank_k` candidates, the replica reranks and answers
      with those, and counts the search in a metric, since its recall may be lower.
    - When fewer than **K** entries are left, the replica searches with 4 times the K, up to the largest request of a
@@ -1134,10 +1137,10 @@ count is the wrapper's own: after a stop that of jvector is wrong.
   never enter the results, so a walk among dead or filtered vectors near the query visits them all first, and what it
   has found until then can be far away. A limit of a few times the expected expansions lost most of the neighbours in
   this case, copies or not: a recall of 0.34 to 0.81 against 0.88 to 1.00 (prototype 7.12).
-- **The limit**: without a filter only `vector_max_visits`. With a bitmap of accepted nodes also the cost of a scan of
-  the matches, `m / vector_scan_cost_ratio` expansions, when that is lower. A search without a filter expands about as
-  many nodes as its beam, and does not meet it. One with a bitmap can meet it when the walk was expected to cost about
-  as much as the scan; the scan then gives the better recall.
+- **The limit** of a segment: without a filter only `vector_max_visits`. With a bitmap of accepted nodes also the cost
+  of a scan of the matches, `m / vector_scan_cost_ratio` expansions, when that is lower. A search without a filter
+  expands about as many nodes as its beam, and does not meet it. One with a bitmap can meet it when the walk was
+  expected to cost about as much as the scan; the scan then gives the better recall.
 - **After a stop by the limit the segment is scanned**, and the walk is discarded: the code of every accepted node is
   scored, and the best b_s go to step 3. Without a filter these are all the live nodes: 0.5 s for 2 million with
   192-byte codes, 1.2 s with 384 (calculated). With a bitmap they are the matches, so the two together cost at most
@@ -1146,14 +1149,33 @@ count is the wrapper's own: after a stop that of jvector is wrong.
   for the codes of 125 million vectors (calculated).
   - **For each request**, `vector_stopped_scan_codes` ([section 20](09-OPERATIONS.md)), 16 million by default: the codes
     of 8 full segments, about 10 s of CPU at 1,536 dimensions on all its threads together. A full or NVQ vector read
-    from disk counts as 80 codes. The segments take from it in the order in which their walks stop. One that does not
-    fit is not scanned.
-  - **For the node**, such scans take at most a quarter of `vector_search_threads`, a constant, whatever the number of
-    queries, so that the others go on. One that gets no thread within half of the time left to the attempt is not made.
+    from disk counts as 80 codes. The 80 is the default of `vector_scan_cost_ratio` with codes in memory, and does not
+    follow that setting. A vector on heap, of the recent graph, counts as one code. The segments take from the budget in
+    the order in which their walks stop. One that does not fit is not scanned.
+  - **For the node**, such scans run on at most **a quarter of the cores**, at least one, whatever the number of
+    queries, so that the others go on. The search threads are four times the cores because they wait for reads, and a
+    scan of codes never waits. On 16 cores 4 threads scan, and the 10 s of CPU of one request take about 2.4 s. A scan
+    that waits for its turn holds no search thread. One whose turn does not come within half of the time left to the
+    attempt is not made.
   - A segment that is not scanned gives the best candidates of its walk, and the answer has the note. A scan chosen from
-    the start for a filter ("Filters", below) is not counted here.
+    the start for a filter ("Filters", below) is not counted here, but the one that follows a stopped walk with a bitmap
+    is. On a dense node 16 million codes are 9 to 12% of all: with a filter that keeps more, and is opposed to the
+    query, some segments are not scanned, and the client has the warning.
   - **Admission** counts these scans apart: a walk is a task, and the scan after it another, whose cost is its number of
     codes. The recent mean time of a task would not show them.
+- **The walks of a request have a budget too**, or a query near a topic deleted in all 90 segments would expand 1.8
+  million nodes, 27 s of CPU (calculated), where an ordinary one expands 7,200. One request expands at most
+  `vector_request_visits` nodes, 400,000 by default, in all its segments together, **beside the first 1,000 of each**,
+  which are always allowed: without them the walks that start last would find nothing. The second searches of step 4
+  take from the same budget. An ordinary search, with a filter or without, stays far below it.
+  - Past it a walk is stopped as by `vector_max_visits`: its segment is scanned if it fits in the budget of the scans,
+    and otherwise gives its best candidates, and the answer has the note. The two budgets are apart: a spent budget of
+    visits leaves that of the scans as it is. Together they bound the worst request to about 17 s of CPU, where it was
+    37 s without the first and had no bound without both (calculated).
+  - **A continuation is a new request, with both budgets new.** A statement can thus pay them up to four times, for a K
+    of 32, 128, 512 and the largest, within its deadline.
+- **Chosen, not measured**: the 16 million codes, the quarter of the cores, the price of 80 codes for a read, the
+  400,000 visits and the 1,000 of each segment. Row 11.13 of the [plan](IMPLEMENTATION-PLAN.md) measures them.
 - **With `traversal_codes: disk`** there are no codes to scan, and each node costs a read of its full vector. The
   segment is scanned only when at most `vector_max_visits` nodes are accepted. A full segment without a filter therefore
   never is: queries near many deleted rows have the warning until the rebuild.
@@ -1369,7 +1391,7 @@ frozen. A target that is missed is a decision to take, not a detail:
 | Recall@10 and recall@100 at the default settings, 768, 1,536 and 3,072 dimensions, cosine and dot product on unit-length vectors, both modes of `traversal_codes`, with and without `source_model`, after four compactions from codes | at least 0.95 |
 | The same, `dot_product` on vectors that are not unit length, negative similarities included | no target: the measured recall is published |
 | The same with data loaded in the order of its topics, so that results concentrate in one segment | at least 0.95 |
-| Recall@10 under filters of 0.1, 1, 5, 20 and 50%, independent of the query and opposed to it | at least 0.90 |
+| Recall@10 under filters of 0.1, 1, 5, 20 and 50%, independent of the query and opposed to it | at least 0.90; for a filter opposed to the query, on a node where the matches to scan fit `vector_stopped_scan_codes`, else the client has the warning |
 | Recall@10 with 1% of the rows sharing one vector, and with 1% of almost equal ones (cosine 0.9987 and more), **loaded first**; queries near them and far from them; the group live, rejected, and rejected but for one row. With and without shared nodes by code | ordinary queries at least 0.95, those near the group at least 0.90. The one live row always found among copies; among almost equal vectors that keep nodes of their own no target yet: not measured, set by row 11.13a of the plan |
 | Recall@10 with the 1,000 vectors nearest to the query rejected, none of them copies, at a beam of 128 (`"rerank_factor": 2`) | 0.90. Prototype 7.12 had 0.94 on 100,000 vectors. **At the default beam of 64 it had 0.88**, so this target needs `"rerank_factor": 2` in the query |
 | The nearest rows inside a group of almost equal live vectors, in one node and in many | no target: published, with the similarity of the rows returned beside that of the nearest ones. Prototype 7.12 had 0.4 to 0.6 with a node for each: codes and walk cannot tell them apart |
@@ -1416,7 +1438,8 @@ no read after the stop; the same with `traversal_codes: disk`; and these:
   and after the replay of the log.
 - **Stopped searches.** One segment stopped and not scanned, and a `LIMIT` above the share of a replica: the statement
   has all its rows, and the warning. A deleted topic in every segment: the scans stay in their budget, other queries go
-  on, no segment is scanned twice in one request.
+  on, no segment is scanned twice for one K, the visits stay in their budget, and every segment has its first 1,000. The
+  same statement continued, with new budgets.
 - **Shared nodes.** A vector that joins the list of a dead node from the insert queue, without a change of any bit, and
   is found in the next view; two threads that insert the same vector at once; a node whose vectors belong to two shards,
   one of them cleaned up or relocated; a freeze and a compaction that leave out the vector whose ordinal the node had;
@@ -1574,9 +1597,10 @@ replica has the range for both, it is overloaded, a request got no answer in tim
 deadline. An order made of one side would look right and be wrong.
 
 **When a side answers in part**, its list ends short and the statement gives the warning of that side: a replica was
-stopped by `vector_max_visits` without a scan after it, or by too many expired documents, **and gave fewer entries than
-it was asked for**, or the largest request was not enough. A replica with the note "search stopped" that gave them all
-is continued, as for a vector sort (section 14.2), and the statement has the warning. The rows found keep their ranks.
+stopped by `vector_max_visits` or `vector_request_visits` without a scan after it, or by too many expired documents,
+**and gave fewer entries than it was asked for**, or the largest request was not enough. A replica with the note "search
+stopped" that gave them all is continued, as for a vector sort (section 14.2), and the statement has the warning. The
+rows found keep their ranks.
 
 **A side that answered and found nothing** is neither. A text of stop words only, or of words that no document has,
 gives an empty lexical list without a warning, and every row then has a null lexical rank. The vector side is searched
