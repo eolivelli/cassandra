@@ -609,7 +609,7 @@ final class VisitLimitMeasurements
             try (FileChannel file = data.create("codes-copies"))
             {
                 CodeFiles.write(encoded, file);
-                MappedCodes codes = CodeFiles.cosine(pq, file);
+                MappedCodes codes = CodeFiles.cosine(pq, data.directory.resolve("codes-copies"));
                 for (int round = 0; round < rounds; round++)
                 {
                     long start = System.nanoTime();
@@ -889,7 +889,7 @@ final class VisitLimitMeasurements
             PQVectors encoded = pq.encodeAll(VectorData.values(vectors), data.pool);
             codesFile = data.create("codes-limits");
             CodeFiles.write(encoded, codesFile);
-            codes = CodeFiles.cosine(pq, codesFile);
+            codes = CodeFiles.cosine(pq, data.directory.resolve("codes-limits"));
             Set<Long> seen = new HashSet<>();
             int[] order = inserted != null ? inserted
                                            : IntStream.range(0, vectors.length).filter(i -> seen.add(CodeFiles.hash(codes, i))).toArray();

@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
+import java.nio.file.Path;
 
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.quantization.ASHVectors;
@@ -83,9 +84,17 @@ final class CodeFiles
         buffer.clear();
     }
 
-    static MappedCodes cosine(ProductQuantization pq, FileChannel file) throws IOException
+    static MappedCodes cosine(ProductQuantization pq, Path path) throws IOException
     {
-        return MappedCodes.pq(new MappedFile(file), pq, COSINE);
+        return MappedCodes.pq(map(path), pq, COSINE);
+    }
+
+    private static MappedFile map(Path path) throws IOException
+    {
+        try (ReadFile file = new ReadFile(path))
+        {
+            return new MappedFile(file);
+        }
     }
 
     /** @return a hash of the code of the vector: copies have the same one */
@@ -110,14 +119,14 @@ final class CodeFiles
     /**
      * Asymmetric hashing by cosine, with codes of two or four bits for each dimension and one landmark.
      */
-    static MappedCodes cosine(AsymmetricHashing ash, FileChannel file) throws IOException
+    static MappedCodes cosine(AsymmetricHashing ash, Path path) throws IOException
     {
         int dimensions = ash.quantizedDim;
         int bits = ash.bitsPerDimension;
         int header = 2 * Float.BYTES;
         int bytes = header + AsymmetricHashing.QuantizedVector.bodyBytesForDims(dimensions, bits);
         VectorUtilSupport kernels = VectorizationProvider.getInstance().getVectorUtilSupport();
-        return new MappedCodes(new MappedFile(file), bytes)
+        return new MappedCodes(map(path), bytes)
         {
             @Override
             public ScoreFunction.ApproximateScoreFunction scoreFunction(VectorFloat<?> query)

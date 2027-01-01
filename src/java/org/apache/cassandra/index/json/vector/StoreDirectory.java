@@ -16,26 +16,34 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
+import java.util.Collection;
+import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 
+import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
+
 /**
  * The directory of one incarnation of a store, the names of its files, and what every vector in it has in common. A
- * name is the kind of the file and its number: {@code ids-12}. The files of a segment have the same number.
+ * name is the kind of the file and its number: {@code ids-12}. The files of a segment have the same number, but for new
+ * codes that it got later. The second copy of a manifest or a codebook has {@value #COPY_SUFFIX} behind its name.
  */
 final class StoreDirectory
 {
-    static final String TEMPORARY_SUFFIX = ".tmp";
+    private static final String COPY_SUFFIX = ".copy";
+    private static final String TEMPORARY_SUFFIX = ".tmp";
     private static final Pattern FILE_NAME = filePattern();
 
     final Path path;
@@ -43,25 +51,34 @@ final class StoreDirectory
     final int dimension;
     final VectorSimilarityFunction similarity;
     final MemoryLocker locker;
+    /** Closes, unlocks and deletes what searches have used, which can take long. */
+    final Executor cleaner;
 
-    StoreDirectory(Path path, StoreId id, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker)
+    /** How many objects have each file open. */
+    private final Map<Path, Integer> users = new HashMap<>();
+    /** What is deleted when the last of them closes it. */
+    private final Set<Path> unwanted = new HashSet<>();
+
+    StoreDirectory(Path path, StoreId id, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker,
+                   Executor cleaner)
     {
         this.path = path;
         this.id = id;
         this.dimension = dimension;
         this.similarity = similarity;
         this.locker = locker;
+        this.cleaner = cleaner;
     }
 
     /** A file whose name is one that the store gives. */
     static final class Listed
     {
         final Path path;
-        final VectorFileHeader.Kind kind;
+        final Kind kind;
         final long number;
         final boolean isTemporary;
 
-        private Listed(Path path, VectorFileHeader.Kind kind, long number, boolean isTemporary)
+        private Listed(Path path, Kind kind, long number, boolean isTemporary)
         {
             this.path = path;
             this.kind = kind;
@@ -73,24 +90,31 @@ final class StoreDirectory
     private static Pattern filePattern()
     {
         StringBuilder names = new StringBuilder();
-        for (VectorFileHeader.Kind kind : VectorFileHeader.Kind.values())
+        for (Kind kind : Kind.values())
             names.append(names.length() == 0 ? "" : "|").append(name(kind));
-        return Pattern.compile('(' + names.toString() + ")-([1-9]\\d{0,17})(" + Pattern.quote(TEMPORARY_SUFFIX) + ")?");
+        return Pattern.compile('(' + names.toString() + ")-([1-9]\\d{0,17})(" + Pattern.quote(COPY_SUFFIX) + ")?("
+                               + Pattern.quote(TEMPORARY_SUFFIX) + ")?");
     }
 
-    private static String name(VectorFileHeader.Kind kind)
+    private static String name(Kind kind)
     {
         return kind.name().toLowerCase(Locale.ROOT);
     }
 
-    Path file(VectorFileHeader.Kind kind, long number)
+    Path file(Kind kind, long number)
     {
         return path.resolve(name(kind) + '-' + number);
     }
 
-    Path temporaryManifest(long version)
+    /** @return the two files of a kind that is kept twice */
+    List<Path> copies(Kind kind, long number)
     {
-        return path.resolve(name(VectorFileHeader.Kind.MANIFEST) + '-' + version + TEMPORARY_SUFFIX);
+        return List.of(file(kind, number), path.resolve(name(kind) + '-' + number + COPY_SUFFIX));
+    }
+
+    static Path temporary(Path file)
+    {
+        return file.resolveSibling(file.getFileName() + TEMPORARY_SUFFIX);
     }
 
     /** @return the files of the store in the directory; any other file is not ours */
@@ -103,27 +127,69 @@ final class StoreDirectory
             {
                 Matcher matcher = FILE_NAME.matcher(file.getFileName().toString());
                 if (matcher.matches())
-                    files.add(new Listed(file, VectorFileHeader.Kind.valueOf(matcher.group(1).toUpperCase(Locale.ROOT)),
-                                         Long.parseLong(matcher.group(2)), matcher.group(3) != null));
+                    files.add(new Listed(file, Kind.valueOf(matcher.group(1).toUpperCase(Locale.ROOT)),
+                                         Long.parseLong(matcher.group(2)), matcher.group(4) != null));
             }
         }
         return files;
     }
 
-    /** Opens a file of a segment for reading, and checks its header. */
-    FileChannel open(VectorFileHeader.Kind kind, long number) throws IOException
+    /** Opens a file for reading, and checks its header. */
+    ReadFile open(Kind kind, long number) throws IOException
     {
-        Path file = file(kind, number);
-        FileChannel channel = FileChannel.open(file, StandardOpenOption.READ);
+        ReadFile file = new ReadFile(file(kind, number));
         try
         {
-            VectorFileHeader.check(channel, file, kind, id, number);
-            return channel;
+            VectorFileHeader.check(file, kind, id, number);
+            return file;
         }
         catch (IOException | RuntimeException | Error e)
         {
-            SharedFiles.close(channel);
+            SharedFiles.close(file);
             throw e;
+        }
+    }
+
+    /** Keeps the names of the files until {@link #closed}: see {@link ReadFile}. */
+    synchronized void opened(Collection<Path> files)
+    {
+        for (Path file : files)
+            users.merge(file, 1, Integer::sum);
+    }
+
+    void closed(Collection<Path> files)
+    {
+        List<Path> deleted = new ArrayList<>();
+        synchronized (this)
+        {
+            for (Path file : files)
+            {
+                if (users.merge(file, -1, Integer::sum) == 0)
+                {
+                    users.remove(file);
+                    if (unwanted.remove(file))
+                        deleted.add(file);
+                }
+            }
+        }
+        for (Path file : deleted)
+            SharedFiles.delete(file);
+    }
+
+    /** Deletes the files, each once nothing has it open any more. */
+    void delete(Collection<Path> files)
+    {
+        for (Path file : files)
+        {
+            synchronized (this)
+            {
+                if (users.containsKey(file))
+                {
+                    unwanted.add(file);
+                    continue;
+                }
+            }
+            SharedFiles.delete(file);
         }
     }
 }

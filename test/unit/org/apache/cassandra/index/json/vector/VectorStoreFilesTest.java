@@ -31,6 +31,9 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.atomic.AtomicBoolean;
 
+import com.sun.jna.Native;
+import com.sun.jna.Pointer;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.AfterClass;
 import org.junit.Before;
 import org.junit.BeforeClass;
@@ -41,6 +44,8 @@ import org.junit.rules.TemporaryFolder;
 import io.github.jbellis.jvector.quantization.PQVectors;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
+import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
@@ -48,7 +53,7 @@ import org.apache.cassandra.index.json.fault.FileDamage;
 import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
-import org.apache.cassandra.index.json.vector.VectorSegment.State;
+import org.apache.cassandra.index.json.vector.VectorSegment.Part;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.NONCE;
 import static org.apache.cassandra.index.json.vector.StoreTester.NVQ_DIMENSION;
@@ -138,14 +143,34 @@ public class VectorStoreFilesTest
 
     private static VectorSegment only(VectorStoreFiles store)
     {
-        assertThat(store.segments()).hasSize(1);
-        return store.segments().iterator().next();
+        List<VectorSegment> segments = files(store).segments();
+        assertThat(segments).hasSize(1);
+        return segments.get(0);
     }
 
     private static VectorLog onlyLog(VectorStoreFiles store)
     {
-        assertThat(store.logs()).hasSize(1);
-        return store.logs().iterator().next();
+        List<VectorLog> logs = files(store).logs();
+        assertThat(logs).hasSize(1);
+        return logs.get(0);
+    }
+
+    /** @return the files that the store keeps open until the next change */
+    private static FileSet files(VectorStoreFiles store)
+    {
+        FileSet files = store.acquire();
+        files.release();
+        return files;
+    }
+
+    private Manifest manifest(long version) throws IOException
+    {
+        return Manifest.read(storeDirectory(), version).value;
+    }
+
+    private StoreDirectory storeDirectory()
+    {
+        return StoreTester.directory(directory(1), NVQ_DIMENSION, COSINE);
     }
 
     @Test
@@ -161,15 +186,14 @@ public class VectorStoreFilesTest
         assertThatThrownBy(() -> store.change().commit()).isInstanceOf(IllegalStateException.class);
 
         VectorStoreFiles reopened = open();
-        assertThat(reopened.segments()).isEmpty();
-        assertThat(reopened.logs()).isEmpty();
-        assertThat(reopened.codebooks()).isEmpty();
-        assertThat(reopened.version()).isEqualTo(1);
-        assertThat(reopened.bootCounter()).isEqualTo(BOOT);
+        assertThat(files(reopened).all()).isEmpty();
+        assertThat(files(reopened).version()).isEqualTo(1);
+        assertThat(files(reopened).bootCounter()).isEqualTo(BOOT);
         reopened.change().commit();
-        assertThat(reopened.bootCounter()).isEqualTo(BOOT + 1);
+        assertThat(files(reopened).bootCounter()).isEqualTo(BOOT + 1);
         reopened.close();
-        assertThat(names(directory(1))).containsExactly("manifest-1", "manifest-2");
+        assertThat(names(directory(1))).containsExactly("manifest-2", "manifest-2.copy");
+        assertThatThrownBy(reopened::acquire).isInstanceOf(IllegalStateException.class);
     }
 
     /** What a freeze, the first codebook and a compaction do to the files. */
@@ -195,32 +219,32 @@ public class VectorStoreFilesTest
         store.close();
 
         store = open();
-        assertThat(store.damagedFiles()).isEmpty();
+        assertThat(files(store).all()).allMatch(files -> files.state() == FileState.READY);
         assertHolds(only(store), first);
-        assertThat(store.logs()).extracting(VectorLog::kind).containsExactly(VectorLog.Kind.BULK, VectorLog.Kind.RECENT);
-        for (VectorLog opened : store.logs())
+        assertThat(files(store).logs()).extracting(VectorLog::kind).containsExactly(VectorLog.Kind.BULK, VectorLog.Kind.RECENT);
+        for (VectorLog opened : files(store).logs())
             replay(opened, second, opened.kind() == VectorLog.Kind.BULK ? 40 : 0);
 
         // a compaction to codes, from the segment itself
         VectorSegment input = only(store);
-        Codebook codebook = store.newCodebook(quantization(first, false));
+        Codebook codebook = store.newCodebook(quantization(first, false), 1, 300);
         PQVectors encoded = encode(codebook.quantization(), first);
         VectorSegment output = store.newSegment(input.newSource(), input.graph()).codes(codebook, encoded::get).write();
         store.change().add(codebook).add(output).remove(input.number()).commit();
-        assertThat(store.codebooks()).containsExactly(codebook);
+        assertThat(files(store).codebooks()).containsExactly(codebook);
         assertHolds(only(store), first);
         store.close();
 
         store = open();
         assertHolds(only(store), first);
         assertThat(only(store).codes()).isNotNull();
-        assertThat(only(store).codebook()).isSameAs(store.codebooks().iterator().next());
+        assertThat(only(store).codebook()).isSameAs(files(store).codebooks().get(0));
         assertThat(only(store).codebook().kind()).isEqualTo("pq");
         long segment = only(store).number();
         long codes = only(store).codebook().number();
-        assertThat(names(directory(1))).containsExactlyInAnyOrder("codebook-" + codes, "codes-" + segment, "graph-" + segment,
+        assertThat(names(directory(1))).containsExactlyInAnyOrder("codebook-" + codes, "codebook-" + codes + ".copy", "codes-" + segment, "graph-" + segment,
                                                                   "ids-" + segment, "keys-" + segment, "tokens-" + segment,
-                                                                  "log-2", "log-3", "manifest-3", "manifest-4");
+                                                                  "log-2", "log-3", "manifest-4", "manifest-4.copy");
         VectorStoreFiles all = store;
         assertThatThrownBy(() -> all.change().remove(codes).commit())
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("needs the codebook " + codes);
@@ -228,16 +252,14 @@ public class VectorStoreFilesTest
         .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("[77]");
 
         store.change().removeAll().commit();
-        assertThat(store.segments()).isEmpty();
-        assertThat(store.logs()).isEmpty();
-        assertThat(store.codebooks()).isEmpty();
+        assertThat(files(store).all()).isEmpty();
         assertThat(names(directory(1))).hasSize(2).allMatch(name -> name.startsWith("manifest-"));
         // no number is used again
         for (int round = 0; round < 2; round++)
         {
             VectorLog unused = store.newLog(VectorLog.Kind.RECENT);
             assertThat(unused.number()).isGreaterThan(segment);
-            unused.discard();
+            unused.release();
             store.close();
             store = open();
         }
@@ -253,7 +275,6 @@ public class VectorStoreFilesTest
         store.change().add(write(store, source)).commit();
         VectorSegment old = only(store);
         assertThat(old.tryAcquire()).isTrue();
-        assertThatThrownBy(old::discard).isInstanceOf(IllegalStateException.class);
         store.change().add(write(store, source)).remove(old.number()).commit();
         assertHolds(old, source);
         assertThat(names(directory(1))).contains("graph-" + old.number());
@@ -271,10 +292,12 @@ public class VectorStoreFilesTest
         VectorStoreFiles store = create();
         VectorSegment segment = write(store, source(20, NVQ_DIMENSION, 1));
         VectorLog log = store.newLog(VectorLog.Kind.BULK);
-        assertThat(names(directory(1))).hasSize(6);
-        segment.discard();
-        log.discard();
-        assertThat(names(directory(1))).containsExactly("manifest-1");
+        assertThat(names(directory(1))).hasSize(7);
+        Codebook codebook = store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 1, 300);
+        codebook.release();
+        segment.release();
+        log.release();
+        assertThat(names(directory(1))).containsExactly("manifest-1", "manifest-1.copy");
         store.close();
     }
 
@@ -285,13 +308,14 @@ public class VectorStoreFilesTest
         Source source = source(20, NVQ_DIMENSION, 1);
         store.change().add(write(store, source)).commit();
         TreeSet<String> listed = names(directory(1));
-        VectorSegment unlisted = write(store, source);
-        unlisted.release();
-        store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false));
-        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        // the process ends before they are added or released
+        write(store, source);
+        store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 1, 300);
+        store.newLog(VectorLog.Kind.RECENT);
         store.close();
-        log.release();
         Files.write(directory(1).resolve("manifest-3.tmp"), new byte[10]);
+        Files.write(directory(1).resolve("manifest-3.copy.tmp"), new byte[10]);
+        Files.write(directory(1).resolve("manifest-1"), new byte[10]);
         // not a name that the store gives
         Files.write(directory(1).resolve("notes"), new byte[10]);
         Files.createDirectory(directory(2));
@@ -302,7 +326,7 @@ public class VectorStoreFilesTest
         assertThat(names(directory(1))).isEqualTo(listed);
         assertThat(names(stores.resolve(NONCE))).containsExactly("1");
         store.change().commit();
-        assertThat(store.version()).isEqualTo(4);
+        assertThat(files(store).version()).isEqualTo(4);
         store.close();
     }
 
@@ -321,7 +345,7 @@ public class VectorStoreFilesTest
         Files.createDirectory(directory(5));
         VectorStoreFiles store = open();
         assertThat(store.incarnation()).isEqualTo(2);
-        assertThat(store.logs()).hasSize(1);
+        onlyLog(store);
         store.close();
         assertThat(names(stores.resolve(NONCE))).containsExactly("2");
 
@@ -344,7 +368,7 @@ public class VectorStoreFilesTest
         assertThatThrownBy(() -> options(0)).isInstanceOf(IllegalArgumentException.class);
     }
 
-    /** Every byte of the newest manifest is changed in turn, and it is cut at every length. */
+    /** Every byte of a manifest is changed in turn, and it is cut at every length. */
     @Test
     public void testDamagedManifest() throws IOException
     {
@@ -353,41 +377,65 @@ public class VectorStoreFilesTest
         store.change().add(log).commit();
         store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
         store.close();
+        Path copy = directory(1).resolve("manifest-3.copy");
         Path newest = directory(1).resolve("manifest-3");
         byte[] content = Files.readAllBytes(newest);
-        StoreId id = new StoreId(NONCE, 1);
-        assertThat(Manifest.read(newest, id, 3).segments).hasSize(1);
+        assertThat(Files.readAllBytes(copy)).isEqualTo(content);
+        Files.delete(copy);
+        assertThat(manifest(3).segments).hasSize(1);
         for (int position = 0; position < content.length; position++)
         {
             FileDamage.flip(newest, position, 1);
-            assertThatThrownBy(() -> Manifest.read(newest, id, 3)).isInstanceOf(CorruptVectorFileException.class);
+            assertThatThrownBy(() -> manifest(3)).isInstanceOf(CorruptVectorFileException.class);
             FileDamage.flip(newest, position, 1);
         }
         for (int length = 0; length < content.length; length++)
         {
             Files.write(newest, Arrays.copyOf(content, length));
-            assertThatThrownBy(() -> Manifest.read(newest, id, 3)).isInstanceOf(CorruptVectorFileException.class);
+            assertThatThrownBy(() -> manifest(3)).isInstanceOf(CorruptVectorFileException.class);
         }
         Files.write(newest, Arrays.copyOf(content, content.length + 1));
-        assertThatThrownBy(() -> Manifest.read(newest, id, 3)).isInstanceOf(CorruptVectorFileException.class);
+        assertThatThrownBy(() -> manifest(3)).isInstanceOf(CorruptVectorFileException.class);
 
-        // the one before takes its place
-        store = open();
-        assertThat(store.version()).isEqualTo(2);
-        assertThat(store.segments()).isEmpty();
-        replay(onlyLog(store), source(1, NVQ_DIMENSION, 1), 0);
-        store.change().commit();
-        assertThat(store.version()).isEqualTo(4);
-        store.close();
-
-        for (String manifest : names(directory(1)))
+        // either copy is enough, and replaces the other
+        for (Path damaged : List.of(newest, copy))
         {
-            if (manifest.startsWith("manifest"))
-                FileDamage.flip(directory(1).resolve(manifest), 70, 1);
+            for (boolean isMissing : new boolean[]{ false, true })
+            {
+                Files.write(newest, content);
+                Files.write(copy, content);
+                if (isMissing)
+                    Files.delete(damaged);
+                else
+                    FileDamage.flip(damaged, 70, 1);
+                store = open();
+                assertThat(files(store).version()).isEqualTo(3);
+                assertHolds(only(store), source(20, NVQ_DIMENSION, 1));
+                store.close();
+                assertThat(Files.readAllBytes(damaged)).isEqualTo(content);
+            }
         }
-        TreeSet<String> left = names(directory(1));
+    }
+
+    /** No older version takes the place of one whose copies are both damaged, and nothing is deleted. */
+    @Test
+    public void testManifestWhoseCopiesAreDamaged() throws IOException
+    {
+        VectorStoreFiles store = create();
+        store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
+        Path directory = directory(1);
+        byte[] older = Files.readAllBytes(directory.resolve("manifest-2"));
+        store.change().add(write(store, source(30, NVQ_DIMENSION, 1))).remove(1).commit();
+        store.close();
+        Files.write(directory.resolve("manifest-2"), older);
+        FileDamage.flip(directory.resolve("manifest-3"), 70, 1);
+        FileDamage.flip(directory.resolve("manifest-3.copy"), 71, 1);
+        TreeSet<String> left = names(directory);
+        assertThat(left).contains("graph-2");
         assertThatThrownBy(this::open).isInstanceOf(CorruptVectorFileException.class);
-        assertThat(names(directory(1))).isEqualTo(left);
+        assertThat(names(directory)).isEqualTo(left);
+        create().close();
+        assertThat(names(directory)).isEqualTo(left);
     }
 
     /** A manifest with good checksums whose content cannot be that of a store. */
@@ -397,12 +445,17 @@ public class VectorStoreFilesTest
         VectorStoreFiles store = create();
         store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
         store.close();
-        StoreId id = new StoreId(NONCE, 1);
-        SegmentEntry segment = Manifest.read(directory(1).resolve("manifest-2"), id, 2).segments.get(0);
+        SegmentEntry segment = manifest(2).segments.get(0);
         VectorLog.Entry log = new VectorLog.Entry(1, VectorLog.Kind.BULK);
         assertInvalid(new Manifest(9, 1, 0, 5, List.of(), List.of(), List.of()), "the dimension 0");
         assertInvalid(new Manifest(9, 1, 32, 5, List.of(), List.of(segment), List.of(log)), "the same number");
         assertInvalid(new Manifest(9, 1, 32, 1, List.of(), List.of(), List.of(log)), "not below the next number");
+        // other codes with the number of the log
+        SegmentEntry encoded = new SegmentEntry(7, 20, 20, true, SegmentEntry.CodePlacement.FILE, 8, segment.graph, 0,
+                                                segment.fullVectorsOffset, 0, segment.layout, segment.ids, segment.tokens,
+                                                segment.keys, 1, segment.ids, null);
+        Codebook.Entry codebook = new Codebook.Entry(8, "pq", 1, 16, 1, 1, segment.ids);
+        assertInvalid(new Manifest(9, 1, 32, 9, List.of(codebook), List.of(encoded), List.of(log)), "the same number");
         // the vectors would end behind the file
         assertInvalid(new Manifest(9, 1, 1000, 5, List.of(), List.of(segment), List.of()), "contradicts itself");
         RecordLayout layout = segment.layout;
@@ -425,16 +478,14 @@ public class VectorStoreFilesTest
     {
         return new SegmentEntry(from.number, vectors, nodes, true, from.codePlacement, codebook, from.graph,
                                 from.graphHeaderChecksum, from.fullVectorsOffset, from.fullVectorsChecksum, layout, from.ids,
-                                from.tokens, from.keys, codes, shared);
+                                from.tokens, from.keys, from.number, codes, shared);
     }
 
     private void assertInvalid(Manifest manifest, String message) throws IOException
     {
         Path path = directory(1).resolve("manifest-9");
-        StoreId id = new StoreId(NONCE, 1);
-        manifest.write(path, id);
-        assertThatThrownBy(() -> Manifest.read(path, id, 9)).isInstanceOf(CorruptVectorFileException.class)
-                                                            .hasMessageContaining(message);
+        manifest.write(path, new StoreId(NONCE, 1));
+        assertThatThrownBy(() -> manifest(9)).isInstanceOf(CorruptVectorFileException.class).hasMessageContaining(message);
         Files.delete(path);
     }
 
@@ -442,14 +493,15 @@ public class VectorStoreFilesTest
     public void testUnknownCodebookIsRefused() throws IOException
     {
         VectorStoreFiles store = create();
-        store.change().add(store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false))).commit();
+        store.change().add(store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 4, 300)).commit();
         store.close();
-        StoreId id = new StoreId(NONCE, 1);
-        Codebook.Entry known = Manifest.read(directory(1).resolve("manifest-2"), id, 2).codebooks.get(0);
-        assertRefused(new Codebook.Entry(known.number, "ash", 1, known.codeBytes, known.file), "kind 'ash' with version 1");
-        assertRefused(new Codebook.Entry(known.number, "pq", 2, known.codeBytes, known.file), "kind 'pq' with version 2");
+        Codebook.Entry known = manifest(2).codebooks.get(0);
+        assertRefused(new Codebook.Entry(known.number, "ash", 1, known.codeBytes, 4, 300, known.file), "kind 'ash' with version 1");
+        assertRefused(new Codebook.Entry(known.number, "pq", 2, known.codeBytes, 4, 300, known.file), "kind 'pq' with version 2");
         store = open();
-        assertThat(store.codebooks()).hasSize(1);
+        assertThat(files(store).codebooks()).hasSize(1);
+        assertThat(files(store).codebooks().get(0).training()).isEqualTo(4);
+        assertThat(files(store).codebooks().get(0).trainedVectors()).isEqualTo(300);
         store.close();
     }
 
@@ -461,7 +513,7 @@ public class VectorStoreFilesTest
         Files.delete(path);
     }
 
-    /** The older manifest is not taken instead, and nothing is deleted. */
+    /** Nothing is deleted. */
     private void assertUnsupported(String message) throws IOException
     {
         TreeSet<String> before = names(directory(1));
@@ -476,13 +528,15 @@ public class VectorStoreFilesTest
         VectorStoreFiles store = create();
         store.change().commit();
         store.close();
-        Path newest = directory(1).resolve("manifest-2");
-        byte[] content = Files.readAllBytes(newest);
-        ByteBuffer header = ByteBuffer.wrap(content);
-        header.putInt(8, 2);
-        header.putInt(VectorFileHeader.CHECKSUM_OFFSET, VectorFileHeader.checksum(header));
-        Files.write(newest, content);
-        assertUnsupported("format 2");
+        for (Path copy : storeDirectory().copies(Kind.MANIFEST, 2))
+        {
+            byte[] content = Files.readAllBytes(copy);
+            ByteBuffer header = ByteBuffer.wrap(content);
+            header.putInt(8, 1);
+            header.putInt(VectorFileHeader.CHECKSUM_OFFSET, VectorFileHeader.checksum(header));
+            Files.write(copy, content);
+        }
+        assertUnsupported("format 1 ");
     }
 
     /** The store opens without them, and tells which they are until a change removes them. */
@@ -491,7 +545,7 @@ public class VectorStoreFilesTest
     {
         Source source = source(300, NVQ_DIMENSION, 1);
         VectorStoreFiles store = create();
-        Codebook codebook = store.newCodebook(quantization(source, false));
+        Codebook codebook = store.newCodebook(quantization(source, false), 1, 300);
         PQVectors encoded = encode(codebook.quantization(), source);
         VectorSegment withCodes = store.newSegment(source, graph(source)).codes(codebook, encoded::get).write();
         VectorSegment lost = write(store, source(20, NVQ_DIMENSION, 1000));
@@ -500,7 +554,8 @@ public class VectorStoreFilesTest
         VectorLog missing = store.newLog(VectorLog.Kind.RECENT);
         store.change().add(codebook).add(withCodes).add(lost).add(intact).add(log).add(missing).commit();
         store.close();
-        FileDamage.flip(directory(1).resolve("codebook-" + codebook.number()), 500, 1);
+        for (Path copy : storeDirectory().copies(Kind.CODEBOOK, codebook.number()))
+            FileDamage.flip(copy, 500, 1);
         Files.delete(directory(1).resolve("keys-" + lost.number()));
         FileDamage.flip(directory(1).resolve("log-" + log.number()), 20, 1);
         Files.delete(directory(1).resolve("log-" + missing.number()));
@@ -508,27 +563,220 @@ public class VectorStoreFilesTest
         for (int round = 0; round < 2; round++)
         {
             store = open();
-            assertThat(store.damagedFiles()).containsOnlyKeys(codebook.number(), withCodes.number(), lost.number(), log.number(),
-                                                              missing.number());
-            assertThat(store.segments()).extracting(VectorSegment::state).containsExactly(State.REBUILDABLE, State.LOST, State.READY);
-            assertThat(store.logs()).isEmpty();
-            assertThat(store.codebooks()).isEmpty();
-            assertThat(store.segments().iterator().next().verify()).isEqualTo(State.REBUILDABLE);
+            assertThat(files(store).segments()).extracting(VectorSegment::state)
+                                               .containsExactly(FileState.REBUILDABLE, FileState.LOST, FileState.READY);
+            assertThat(files(store).logs()).extracting(VectorLog::state).containsExactly(FileState.LOST, FileState.LOST);
+            assertThat(files(store).codebooks()).extracting(Codebook::state).containsExactly(FileState.LOST);
+            assertThat(files(store).segments().get(0).damagedParts()).containsExactly(Part.CODES);
+            assertThat(files(store).segments().get(0).verify()).isEqualTo(FileState.REBUILDABLE);
+            assertThat(store.retryUnreadable()).isTrue();
             if (round == 0)
                 store.close();
         }
 
-        // rebuilt from its own vectors
-        VectorSegment damaged = store.segments().iterator().next();
-        VectorSegment rebuilt = store.newSegment(damaged.newSource(), graph(source)).write();
+        // new codes from its own vectors, with the graph that it has
+        VectorSegment damaged = files(store).segments().get(0);
+        Codebook trained = store.newCodebook(quantization(source, false), 2, 300);
+        VectorSegment repaired = store.newCodes(damaged, trained);
+        assertThat(repaired.number()).isEqualTo(damaged.number());
+        VectorStoreFiles all = store;
+        assertThatThrownBy(() -> all.change().add(trained).add(repaired).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("the same number");
         store.change().remove(damaged.number()).remove(lost.number()).remove(log.number()).remove(missing.number())
-             .remove(codebook.number()).add(rebuilt).commit();
-        assertThat(store.damagedFiles()).isEmpty();
+             .remove(codebook.number()).add(trained).add(repaired).commit();
+        assertThat(names(directory(1))).hasSize(2 + 2 + 5 + 4);
         store.close();
         store = open();
-        assertThat(store.damagedFiles()).isEmpty();
-        assertThat(store.segments()).extracting(VectorSegment::state).containsExactly(State.READY, State.READY);
-        assertThat(names(directory(1))).hasSize(2 + 2 * 4);
+        assertThat(files(store).all()).hasSize(3).allMatch(files -> files.state() == FileState.READY);
+        VectorSegment reopened = files(store).segments().get(0);
+        assertHolds(reopened, source);
+        PQVectors expected = encode(trained.quantization(), source);
+        byte[] code = new byte[trained.codeBytes()];
+        for (int i = 0; i < 300; i++)
+        {
+            reopened.codes().get(i, code, 0);
+            for (int b = 0; b < code.length; b++)
+                assertThat(code[b]).isEqualTo(expected.get(i).get(b));
+        }
+        assertThatThrownBy(() -> reopened.codes().get(-1, code, 0)).isInstanceOf(IndexOutOfBoundsException.class);
+        assertThatThrownBy(() -> reopened.codes().get(300, code, 0)).isInstanceOf(IndexOutOfBoundsException.class);
+        store.close();
+    }
+
+    /** Codes are made twice; a search has the first segment, and the files that both have stay until it ends. */
+    @Test
+    public void testNewCodes() throws IOException
+    {
+        Source source = source(300, NVQ_DIMENSION, 1);
+        VectorStoreFiles store = create();
+        Codebook first = store.newCodebook(quantization(source, false), 1, 300);
+        store.change().add(first).add(write(store, source)).commit();
+        VectorSegment without = only(store);
+        FileSet searched = store.acquire();
+
+        VectorSegment unwanted = store.newCodes(without, first);
+        TreeSet<String> names = names(directory(1));
+        unwanted.release();
+        names.remove("codes-3");
+        assertThat(names(directory(1))).isEqualTo(names);
+
+        store.change().remove(without.number()).add(store.newCodes(without, first)).commit();
+        assertThat(only(store).codes()).isNotNull();
+        assertThat(without.codes()).isNull();
+        Codebook second = store.newCodebook(quantization(source, true), 2, 600);
+        VectorSegment old = only(store);
+        store.change().remove(old.number()).remove(first.number()).add(second).add(store.newCodes(old, second)).commit();
+        assertThat(only(store).codebook()).isSameAs(second);
+        assertThat(names(directory(1))).contains("codes-6", "codebook-1").doesNotContain("codes-4");
+        store.change().removeAll().commit();
+        assertHolds(without, source);
+        assertThat(names(directory(1))).contains("graph-2", "ids-2", "codebook-1").doesNotContain("codes-6", "codebook-5");
+        searched.release();
+        assertThat(names(directory(1))).hasSize(2);
+        store.close();
+    }
+
+    /** Numbers of segments and versions of manifests are two series. */
+    @Test
+    public void testFailedSegmentLeavesTheManifest() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(20, NVQ_DIMENSION, 1);
+        Source wrong = source(20, NVQ_DIMENSION, 1);
+        wrong.keys[3] = Bytes.wrap(new byte[70_000]);
+        SegmentWriter writer = store.newSegment(wrong, graph(wrong));
+        assertThatThrownBy(writer::write).isInstanceOf(IllegalArgumentException.class);
+        assertThat(names(directory(1))).containsExactly("manifest-1", "manifest-1.copy");
+        store.change().add(write(store, source)).commit();
+        store.close();
+        store = open();
+        assertHolds(only(store), source);
+        store.close();
+    }
+
+    /** One segment, one log and the codebook of another segment cannot be read: the rest can be used, and they heal. */
+    @Test
+    public void testUnreadableFiles() throws IOException
+    {
+        useFaultyDisk();
+        Source source = source(300, NVQ_DIMENSION, 1);
+        VectorStoreFiles store = create();
+        Codebook codebook = store.newCodebook(quantization(source, false), 1, 300);
+        PQVectors encoded = encode(codebook.quantization(), source);
+        VectorSegment withCodes = store.newSegment(source, graph(source)).codes(codebook, encoded::get).write();
+        VectorSegment intact = write(store, source(30, NVQ_DIMENSION, 2000));
+        VectorSegment unreadable = write(store, source(20, NVQ_DIMENSION, 1000));
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(codebook).add(withCodes).add(intact).add(unreadable).add(log).commit();
+        append(log, source);
+        store.close();
+        TreeSet<String> names = names(directory(1));
+        try (Fault ignored = faults.beforeEachOperation(file -> file.contains("/codebook-") || file.endsWith("/tokens-4") || file.endsWith("/log-5"),
+                                                        () -> { throw new IOException("Input/output error"); }))
+        {
+            store = open();
+            assertThat(files(store).segments()).extracting(VectorSegment::state)
+                                               .containsExactly(FileState.UNREADABLE, FileState.READY, FileState.UNREADABLE);
+            assertThat(files(store).logs()).extracting(VectorLog::state).containsExactly(FileState.UNREADABLE);
+            assertThat(files(store).codebooks()).extracting(Codebook::state).containsExactly(FileState.UNREADABLE);
+            assertHolds(files(store).segments().get(1), source(30, NVQ_DIMENSION, 2000));
+            VectorStoreFiles opened = store;
+            assertThatThrownBy(() -> files(opened).segments().get(2).ids()).isInstanceOf(IllegalStateException.class)
+                                                                            .hasMessageContaining("is UNREADABLE");
+            assertThat(store.retryUnreadable()).isFalse();
+            // they stay in the manifest of other changes
+            store.change().commit();
+        }
+        assertThat(store.retryUnreadable()).isTrue();
+        assertThat(files(store).all()).hasSize(5).allMatch(files -> files.state() == FileState.READY);
+        assertHolds(files(store).segments().get(0), source);
+        assertHolds(files(store).segments().get(2), source(20, NVQ_DIMENSION, 1000));
+        replay(onlyLog(store), source, 300);
+        store.close();
+        assertThat(names(directory(1))).hasSameSizeAs(names);
+    }
+
+    /** What the store cannot do without fails the start, and the next one finds everything. */
+    @Test
+    public void testManifestOrDirectoryThatCannotBeRead() throws IOException
+    {
+        useFaultyDisk();
+        VectorStoreFiles store = create();
+        store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
+        store.close();
+        TreeSet<String> names = names(directory(1));
+        for (String unreadable : List.of("/manifest-", NONCE + "/1", NONCE))
+        {
+            try (Fault ignored = faults.beforeEachOperation(file -> unreadable.startsWith("/") ? file.contains(unreadable) : file.endsWith(unreadable),
+                                                            () -> { throw new IOException("Input/output error"); }))
+            {
+                assertThatThrownBy(this::open).isInstanceOf(IOException.class).isNotInstanceOf(CorruptVectorFileException.class)
+                                              .hasMessageContaining("Input/output");
+            }
+            assertThat(names(directory(1))).isEqualTo(names);
+        }
+        store = open();
+        assertHolds(only(store), source(20, NVQ_DIMENSION, 1));
+        store.close();
+    }
+
+    @Test
+    public void testFilesThatCannotBeAdded() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(20, NVQ_DIMENSION, 1);
+        VectorSegment closed = write(store, source);
+        closed.release();
+        assertThatThrownBy(() -> store.change().add(closed).commit()).isInstanceOf(IllegalStateException.class).hasMessageContaining("are closed");
+        VectorSegment added = write(store, source);
+        store.change().add(added).commit();
+        assertThatThrownBy(() -> store.change().remove(added.number()).add(added).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("were added already");
+        VectorStoreFiles other = create();
+        VectorLog ofOther = other.newLog(VectorLog.Kind.RECENT);
+        assertThatThrownBy(() -> store.change().add(ofOther).commit())
+        .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("are not files of");
+        other.change().add(ofOther).commit();
+        other.close();
+        assertHolds(only(store), source);
+        assertThatThrownBy(() -> files(store).segments().clear()).isInstanceOf(UnsupportedOperationException.class);
+        store.close();
+        assertThatThrownBy(added::release).isInstanceOf(IllegalStateException.class);
+    }
+
+    /** A file that cannot be deleted stays alone, and its number is not used again. */
+    @Test
+    public void testFileThatCannotBeDeleted() throws IOException
+    {
+        create().close();
+        Path stuck = directory(1).resolve("graph-5");
+        Files.createDirectories(stuck.resolve("inside"));
+        for (String leftover : List.of("graph-2", "ids-5", "log-6"))
+            Files.write(directory(1).resolve(leftover), new byte[10]);
+        Files.createDirectories(directory(7).resolve("inside"));
+        VectorStoreFiles store = open();
+        assertThat(names(directory(1))).containsExactly("graph-5", "manifest-1", "manifest-1.copy");
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        assertThat(log.number()).isEqualTo(7);
+        log.release();
+        store.close();
+        store = open();
+        log = store.newLog(VectorLog.Kind.RECENT);
+        assertThat(log.number()).isEqualTo(6);
+        log.release();
+        store.close();
+    }
+
+    @Test
+    public void testFailedCodebookLeavesNoFile() throws IOException
+    {
+        useFaultyDisk();
+        VectorStoreFiles store = create();
+        try (Fault ignored = faults.failSyncs(file -> file.endsWith(".copy")))
+        {
+            assertThatThrownBy(() -> store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 1, 300)).isInstanceOf(IOException.class);
+        }
+        assertThat(names(directory(1))).containsExactly("manifest-1", "manifest-1.copy");
         store.close();
     }
 
@@ -547,40 +795,302 @@ public class VectorStoreFilesTest
                 assertThatThrownBy(() -> store.change().add(log).commit()).isInstanceOf(IOException.class);
             }
             assertThat(store.failure()).isNull();
-            assertThat(store.logs()).isEmpty();
-            assertThat(names(directory(1))).containsExactly("log-1", "manifest-1");
+            assertThat(files(store).logs()).isEmpty();
+            assertThat(names(directory(1))).containsExactly("log-1", "manifest-1", "manifest-1.copy");
         }
         store.change().add(log).commit();
-        assertThat(store.logs()).containsExactly(log);
+        assertThat(files(store).logs()).containsExactly(log);
+        // a log that would have been removed takes records again
+        try (Fault ignored = faults.failSyncs(file -> file.endsWith(".copy.tmp")))
+        {
+            assertThatThrownBy(() -> store.change().remove(log.number()).commit()).isInstanceOf(IOException.class);
+        }
+        append(log, source(5, NVQ_DIMENSION, 1));
+        log.sync();
+        store.change().remove(log.number()).commit();
         store.close();
     }
 
-    /** After the rename nobody knows which manifest a restart finds: the files of both stay. */
+    /** After the rename nobody knows which manifest a restart finds: the files of both stay, and logs take nothing. */
     @Test
     public void testDirectoryThatCannotBeSynced() throws IOException
     {
         useFaultyDisk();
+        Source source = source(20, NVQ_DIMENSION, 1);
+        for (int ending = 0; ending < 4; ending++)
+        {
+            VectorStoreFiles store = create();
+            Path directory = store.directory();
+            VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+            VectorLog kept = store.newLog(VectorLog.Kind.BULK);
+            store.change().add(log).add(kept).commit();
+            append(log, source);
+            VectorSegment segment = write(store, source);
+            VectorLog next = store.newLog(VectorLog.Kind.RECENT);
+            String synced = directory.toString();
+            try (Fault ignored = faults.failSyncs(file -> file.equals(synced)))
+            {
+                assertThatThrownBy(() -> store.change().add(segment).add(next).remove(log.number()).commit()).isInstanceOf(IOException.class);
+            }
+            assertThat(store.failure()).isNotNull();
+            assertThat(files(store).segments()).isEmpty();
+            assertThat(files(store).logs()).containsExactly(log, kept);
+            assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class);
+            assertThatThrownBy(log::sync).isInstanceOf(LogNotWritableException.class);
+            assertThatThrownBy(() -> append(next, source)).isInstanceOf(LogNotWritableException.class);
+            assertThatThrownBy(() -> store.whileUnchanged(files -> {})).isInstanceOf(IOException.class).hasMessageContaining("half-way");
+            append(kept, source);
+            assertThat(names(directory)).contains("log-1", "log-4", "graph-3", "manifest-2", "manifest-3");
+            switch (ending)
+            {
+                case 0:
+                    // the same change again
+                    store.change().add(segment).add(next).remove(log.number()).commit();
+                    append(next, source);
+                    assertHolds(only(store), source);
+                    assertThat(names(directory)).doesNotContain("log-1", "manifest-2", "manifest-3").contains("manifest-4");
+                    break;
+                case 1:
+                    // another one: what is not wanted any more goes, at once or when it is released
+                    segment.release();
+                    assertThat(names(directory)).contains("graph-3");
+                    store.change().commit();
+                    append(log, source);
+                    assertThat(names(directory)).doesNotContain("graph-3", "manifest-3").contains("log-1", "log-4");
+                    next.release();
+                    assertThat(names(directory)).doesNotContain("log-4");
+                    break;
+                case 2:
+                    // added by a later one
+                    store.change().commit();
+                    assertThatThrownBy(() -> append(next, source)).isInstanceOf(IllegalStateException.class);
+                    store.change().add(segment).add(next).remove(log.number()).commit();
+                    append(next, source);
+                    break;
+                default:
+                    // the process ends, and the next one finds the newer version
+                    segment.release();
+                    next.release();
+            }
+            boolean isFound = ending != 1;
+            assertThat(store.failure() == null).isEqualTo(ending < 3);
+            store.close();
+            VectorStoreFiles reopened = open();
+            assertThat(files(reopened).segments()).hasSize(isFound ? 1 : 0);
+            assertThat(files(reopened).logs()).extracting(VectorLog::number).containsExactlyInAnyOrder(2L, isFound ? 4L : 1L);
+            reopened.close();
+        }
+    }
+
+    /** One copy has its name and the other has not: that is a version too. */
+    @Test
+    public void testSecondCopyThatCannotBeRenamed() throws IOException
+    {
+        useFaultyDisk();
+        VectorStoreFiles store = create();
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        try (Fault ignored = faults.beforeEachOperation(file -> file.endsWith("/manifest-2.copy"), () -> { throw new IOException("Input/output error"); }))
+        {
+            assertThatThrownBy(() -> store.change().add(log).commit()).isInstanceOf(IOException.class);
+        }
+        assertThat(store.failure()).isNotNull();
+        assertThat(names(directory(1))).containsExactly("log-1", "manifest-1", "manifest-1.copy", "manifest-2");
+        store.close();
+        VectorStoreFiles reopened = open();
+        assertThat(files(reopened).version()).isEqualTo(2);
+        replay(onlyLog(reopened), source(1, NVQ_DIMENSION, 1), 0);
+        reopened.close();
+        assertThat(names(directory(1))).containsExactly("log-1", "manifest-2", "manifest-2.copy");
+    }
+
+    /** The next process finds the newer version, makes it durable, and only then deletes. */
+    @Test
+    public void testNothingIsDeletedBeforeTheDirectoryIsSynced() throws IOException
+    {
+        useFaultyDisk();
+        VectorStoreFiles store = create();
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(log).commit();
+        TreeSet<String> names;
+        try (Fault ignored = faults.failSyncs(file -> file.endsWith(NONCE + "/1")))
+        {
+            assertThatThrownBy(() -> store.change().remove(log.number()).commit()).isInstanceOf(IOException.class);
+            store.close();
+            names = names(directory(1));
+            assertThatThrownBy(this::open).isInstanceOf(IOException.class);
+        }
+        assertThat(names(directory(1))).isEqualTo(names).contains("log-1", "manifest-2", "manifest-3");
+        open().close();
+        assertThat(names(directory(1))).containsExactly("manifest-3", "manifest-3.copy");
+    }
+
+    /** With one copy of the manifest the store works, and what it does not list stays until there are two. */
+    @Test
+    public void testNothingIsDeletedWithOneCopyOfTheManifest() throws IOException
+    {
+        useFaultyDisk();
+        VectorStoreFiles store = create();
+        store.newLog(VectorLog.Kind.RECENT);
+        store.close();
+        Files.delete(directory(1).resolve("manifest-1"));
+        try (Fault ignored = faults.fillDisk(file -> file.endsWith(".tmp"), 20))
+        {
+            open().close();
+        }
+        assertThat(names(directory(1))).contains("log-1", "manifest-1.copy").doesNotContain("manifest-1");
+        open().close();
+        assertThat(names(directory(1))).containsExactly("manifest-1", "manifest-1.copy");
+    }
+
+    /** A vector is in the log or in the segment that replaces it, for whoever takes the files at any moment. */
+    @Test
+    public void testSetOfFilesIsThatOfOneMoment() throws Exception
+    {
+        VectorStoreFiles store = create();
+        Source source = source(10, NVQ_DIMENSION, 1);
+        VectorLog first = store.newLog(VectorLog.Kind.RECENT);
+        store.change().add(first).commit();
+        append(first, source);
+        AtomicBoolean isStopped = new AtomicBoolean();
+        ExecutorService threads = Executors.newFixedThreadPool(2);
+        try
+        {
+            List<Future<Integer>> readers = new ArrayList<>();
+            for (int t = 0; t < 2; t++)
+            {
+                readers.add(threads.submit(() -> {
+                    int read = 0;
+                    while (!isStopped.get())
+                    {
+                        FileSet files = store.acquire();
+                        try
+                        {
+                            long vectors = 0;
+                            for (VectorSegment segment : files.segments())
+                                vectors += segment.fullVectors().read(9).length() / NVQ_DIMENSION * segment.size();
+                            for (VectorLog log : files.logs())
+                                vectors += log.scan(log.length(), (record, position) -> {}).records;
+                            assertThat(vectors).isEqualTo(10);
+                            read++;
+                        }
+                        finally
+                        {
+                            files.release();
+                        }
+                    }
+                    return read;
+                }));
+            }
+            for (int i = 0; i < 40; i++)
+            {
+                FileSet files = files(store);
+                if (files.segments().isEmpty())
+                {
+                    store.change().add(write(store, source)).remove(files.logs().get(0).number()).commit();
+                    continue;
+                }
+                // as a bulk log that a change adds with its records
+                VectorLog log = store.newLog(VectorLog.Kind.BULK);
+                log.setListing(SharedFiles.Listing.LISTED);
+                append(log, source);
+                log.setListing(SharedFiles.Listing.NEW);
+                store.change().add(log).remove(files.segments().get(0).number()).commit();
+            }
+            isStopped.set(true);
+            for (Future<Integer> reader : readers)
+                assertThat(reader.get()).isPositive();
+        }
+        finally
+        {
+            isStopped.set(true);
+            threads.shutdown();
+        }
+        assertThat(names(directory(1))).hasSize(2 + 1);
+        store.close();
+    }
+
+    /** A copy of the files that the action gets is the store. */
+    @Test
+    public void testCopyWhileUnchanged() throws Exception
+    {
         VectorStoreFiles store = create();
         Source source = source(20, NVQ_DIMENSION, 1);
         VectorLog log = store.newLog(VectorLog.Kind.RECENT);
-        store.change().add(log).commit();
+        store.change().add(log).add(write(store, source)).commit();
         append(log, source);
-        VectorSegment segment = write(store, source);
-        try (Fault ignored = faults.failSyncs(file -> file.endsWith(NONCE + "/1")))
+        log.sync();
+        Path copy = folder.getRoot().toPath().resolve("copy");
+        Path target = Files.createDirectories(copy.resolve(NONCE).resolve("1"));
+        ExecutorService thread = Executors.newSingleThreadExecutor();
+        try
         {
-            assertThatThrownBy(() -> store.change().add(segment).remove(log.number()).commit()).isInstanceOf(IOException.class);
+            List<Future<?>> change = new ArrayList<>();
+            store.whileUnchanged(files -> {
+                change.add(thread.submit(() -> {
+                    store.change().removeAll().commit();
+                    return null;
+                }));
+                log.append(source.ids[0], source.tokens[0], source.keys[0], source.vectors[0]);
+                for (Path file : files.immutableFiles())
+                    Files.copy(file, target.resolve(file.getFileName()));
+                for (VectorLog copied : files.logs())
+                    Files.write(target.resolve(copied.path().getFileName()), Arrays.copyOf(Files.readAllBytes(copied.path()), (int) copied.syncedLength()));
+                assertThat(files(store)).isSameAs(files);
+            });
+            change.get(0).get();
         }
-        assertThat(store.failure()).isNotNull();
-        assertThat(store.segments()).isEmpty();
-        assertThat(store.logs()).containsExactly(log);
-        assertThatThrownBy(segment::discard).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(() -> store.change().commit()).isInstanceOf(IOException.class).hasMessageContaining("takes no change");
-        segment.release();
+        finally
+        {
+            thread.shutdown();
+        }
+        assertThat(names(directory(1))).hasSize(2);
         store.close();
-        assertThat(names(directory(1))).contains("log-1", "graph-2", "manifest-2", "manifest-3");
-        VectorStoreFiles reopened = open();
-        assertHolds(only(reopened), source);
-        reopened.close();
+        VectorStoreFiles copied = VectorStoreFiles.open(copy, options(NVQ_DIMENSION), BOOT);
+        assertHolds(only(copied), source);
+        replay(onlyLog(copied), source, 20);
+        copied.close();
+    }
+
+    /** Whoever releases last waits neither for the unlock nor for the deletion. */
+    @Test
+    public void testLastReleaseDoesNoWorkOnItsThread() throws IOException
+    {
+        List<Runnable> tasks = new ArrayList<>();
+        List<ByteBuffer> locked = new ArrayList<>();
+        VectorStoreFiles.Options options = new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker(locked, new AtomicBoolean()), tasks::add);
+        VectorStoreFiles store = VectorStoreFiles.create(stores, options, BOOT);
+        store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
+        FileSet searched = store.acquire();
+        store.change().removeAll().commit();
+        searched.release();
+        assertThat(locked).hasSize(1);
+        assertThat(names(directory(1))).contains("graph-1");
+        assertThat(tasks).hasSize(1);
+        tasks.remove(0).run();
+        assertThat(locked).isEmpty();
+        assertThat(names(directory(1))).containsExactly("manifest-3", "manifest-3.copy");
+        store.close();
+        assertThat(tasks).isEmpty();
+    }
+
+    @Test
+    public void testInterruptedThreadIsTurnedAway() throws IOException
+    {
+        VectorStoreFiles store = create();
+        Source source = source(20, NVQ_DIMENSION, 1);
+        SegmentWriter writer = store.newSegment(source, graph(source));
+        VectorLog log = store.newLog(VectorLog.Kind.RECENT);
+        TreeSet<String> names = names(directory(1));
+        for (ThrowingCallable call : List.<ThrowingCallable>of(() -> store.change().add(log).commit(), writer::write, this::open, this::create,
+                                                               () -> store.newLog(VectorLog.Kind.RECENT), store::retryUnreadable))
+        {
+            Thread.currentThread().interrupt();
+            assertThatThrownBy(call).isInstanceOf(OperationStoppedException.class);
+            assertThat(Thread.interrupted()).isTrue();
+        }
+        assertThat(names(directory(1))).isEqualTo(names);
+        store.change().add(log).commit();
+        store.close();
     }
 
     @Test
@@ -601,19 +1111,15 @@ public class VectorStoreFilesTest
                     int read = 0;
                     while (!isStopped.get())
                     {
-                        for (VectorSegment segment : store.segments())
+                        FileSet files = store.acquire();
+                        try
                         {
-                            if (!segment.tryAcquire())
-                                continue;
-                            try
-                            {
-                                assertHolds(segment, source);
-                                read++;
-                            }
-                            finally
-                            {
-                                segment.release();
-                            }
+                            assertHolds(files.segments().get(0), source);
+                            read++;
+                        }
+                        finally
+                        {
+                            files.release();
                         }
                     }
                     return read;
@@ -638,33 +1144,44 @@ public class VectorStoreFilesTest
         store.close();
     }
 
+    /** @param isFull whether no more can be locked */
+    private static MemoryLocker locker(List<ByteBuffer> locked, AtomicBoolean isFull)
+    {
+        return new MemoryLocker()
+        {
+            @Override
+            public String lock(ByteBuffer piece)
+            {
+                if (isFull.get())
+                    return "limit";
+                locked.add(piece);
+                return null;
+            }
+
+            @Override
+            public void unlock(ByteBuffer piece)
+            {
+                // still mapped
+                piece.get(0);
+                assertThat(locked.removeIf(other -> address(other) == address(piece))).isTrue();
+            }
+        };
+    }
+
+    private static long address(ByteBuffer mapped)
+    {
+        return Pointer.nativeValue(Native.getDirectBufferPointer(mapped));
+    }
+
     /** The ids, the codes and the shared nodes are locked, and unlocked before they are unmapped. */
     @Test
     public void testLockingInMemory() throws IOException
     {
         List<ByteBuffer> locked = new ArrayList<>();
         AtomicBoolean isFull = new AtomicBoolean();
-        MemoryLocker locker = new MemoryLocker()
-        {
-            @Override
-            public String lock(ByteBuffer range)
-            {
-                if (isFull.get())
-                    return "limit";
-                locked.add(range);
-                return null;
-            }
-
-            @Override
-            public void unlock(ByteBuffer range)
-            {
-                // still mapped
-                range.get(0);
-                assertThat(locked.removeIf(other -> other == range)).isTrue();
-            }
-        };
+        MemoryLocker locker = locker(locked, isFull);
         Source source = source(300, NVQ_DIMENSION, 1);
-        source.vectors[0] = source.vectors[1];
+        StoreTester.makeCopies(source, 2);
         SharedNodeLists lists = new SharedNodeLists();
         lists.startList(1);
         lists.add(0, true);
@@ -672,8 +1189,8 @@ public class VectorStoreFilesTest
         int[] nodes = new int[299];
         Arrays.setAll(nodes, i -> i + 1);
 
-        VectorStoreFiles store = VectorStoreFiles.create(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker), BOOT);
-        Codebook codebook = store.newCodebook(quantization(source, false));
+        VectorStoreFiles store = VectorStoreFiles.create(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker, Runnable::run), BOOT);
+        Codebook codebook = store.newCodebook(quantization(source, false), 1, 300);
         PQVectors encoded = encode(codebook.quantization(), source);
         VectorSegment segment = store.newSegment(source, graph(source, COSINE, nodes)).sharedNodes(lists).codes(codebook, encoded::get).write();
         store.change().add(codebook).add(segment).commit();
@@ -688,7 +1205,7 @@ public class VectorStoreFilesTest
         assertThat(locked).isEmpty();
 
         isFull.set(true);
-        store = VectorStoreFiles.open(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker), BOOT);
+        store = VectorStoreFiles.open(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker, Runnable::run), BOOT);
         segment = only(store);
         assertHolds(segment, source);
         assertThat(segment.lockedBytes()).isZero();

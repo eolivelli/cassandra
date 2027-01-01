@@ -16,8 +16,8 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
+import java.util.Objects;
 
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.utils.FBUtilities;
@@ -69,11 +69,11 @@ public final class SegmentKeys
             out.writeLong(block);
     }
 
-    static SegmentKeys open(FileChannel channel, Path path, int size) throws IOException
+    static SegmentKeys open(ReadFile file, int size) throws IOException
     {
-        if (channel.size() < VectorFileHeader.BYTES + size * (long) Short.BYTES + tableBytes(size))
-            throw new CorruptVectorFileException(path + " has " + channel.size() + " bytes, too few for " + size + " keys");
-        return new SegmentKeys(new MappedFile(channel), path, size);
+        if (file.size() < VectorFileHeader.BYTES + size * (long) Short.BYTES + tableBytes(size))
+            throw new CorruptVectorFileException(file.path() + " has " + file.size() + " bytes, too few for " + size + " keys");
+        return new SegmentKeys(new MappedFile(file), file.path(), size);
     }
 
     MappedFile file()
@@ -83,8 +83,7 @@ public final class SegmentKeys
 
     public Bytes get(int ordinal) throws IOException
     {
-        if (ordinal < 0 || ordinal >= size)
-            throw new IndexOutOfBoundsException("No vector " + ordinal + " among " + size);
+        Objects.checkIndex(ordinal, size);
         long position = file.getLong(table + ordinal / BLOCK * (long) Long.BYTES);
         if (position < VectorFileHeader.BYTES)
             throw damaged(ordinal);

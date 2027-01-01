@@ -17,24 +17,22 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 
 import io.github.jbellis.jvector.disk.RandomAccessReader;
 
 /**
- * Reads the parts of a file that jvector loads whole: the header of a graph and a codebook. The channel stays open. For
- * one thread.
+ * Reads the parts of a graph file that jvector loads whole. The file stays open. For one thread.
  */
-final class ChannelReader implements RandomAccessReader
+final class HeaderReader implements RandomAccessReader
 {
     private static final int BUFFER_BYTES = 1 << 13;
 
-    private final FileChannel file;
+    private final ReadFile file;
     private final ByteBuffer buffer = ByteBuffer.allocate(BUFFER_BYTES);
     /** The position in the file of the end of the buffer. */
     private long bufferEnd;
 
-    ChannelReader(FileChannel file)
+    HeaderReader(ReadFile file)
     {
         this.file = file;
         buffer.limit(0);
@@ -62,7 +60,7 @@ final class ChannelReader implements RandomAccessReader
         long available = file.size() - bufferEnd;
         buffer.limit((int) Math.min(buffer.capacity(), buffer.position() + Math.max(0, available)));
         int read = buffer.remaining();
-        VectorFiles.readFully(file, buffer, bufferEnd);
+        file.readFully(buffer, bufferEnd);
         bufferEnd += read;
         buffer.flip();
         if (buffer.remaining() < bytes)
@@ -109,7 +107,7 @@ final class ChannelReader implements RandomAccessReader
         while (target.hasRemaining() && buffer.hasRemaining())
             target.put(buffer.get());
         int rest = target.remaining();
-        VectorFiles.readFully(file, target, bufferEnd);
+        file.readFully(target, bufferEnd);
         if (rest > 0)
             seek(bufferEnd + rest);
     }

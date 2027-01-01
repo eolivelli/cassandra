@@ -35,6 +35,19 @@ public interface VectorSource
 
     Bytes key(int ordinal) throws IOException;
 
-    /** @return the vector, valid until the next call */
+    /**
+     * The vectors are read in ascending order, as often as needed, each time from the start; some can be left out.
+     *
+     * @return the vector, valid until the next call
+     */
     VectorFloat<?> vector(int ordinal) throws IOException;
+
+    /**
+     * Called when everything is read, before what was made of it is used.
+     *
+     * @throws CorruptVectorFileException when what was read is damaged
+     */
+    default void finish() throws IOException
+    {
+    }
 }

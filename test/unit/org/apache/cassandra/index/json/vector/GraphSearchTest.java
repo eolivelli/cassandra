@@ -90,7 +90,7 @@ public class GraphSearchTest
         file = new GraphFile(path);
         pqFile = create("pq");
         CodeFiles.write(pqVectors, pqFile);
-        pqCodes = CodeFiles.cosine(pq, pqFile);
+        pqCodes = CodeFiles.cosine(pq, folder.getRoot().toPath().resolve("pq"));
     }
 
     private static FileChannel create(String name) throws IOException
@@ -132,7 +132,7 @@ public class GraphSearchTest
             try (FileChannel ashFile = create("ash-" + bits))
             {
                 CodeFiles.write(ashVectors, ashFile);
-                assertSameScores(ashVectors, CodeFiles.cosine(ash, ashFile), 1e-5f);
+                assertSameScores(ashVectors, CodeFiles.cosine(ash, folder.getRoot().toPath().resolve("ash-" + bits)), 1e-5f);
             }
         }
     }
@@ -166,9 +166,9 @@ public class GraphSearchTest
         FullVectors full = file.fullVectors();
         for (int ordinal : new int[]{ 0, 1, 1234, VECTORS - 1 })
             assertThat(full.read(ordinal)).isEqualTo(vectors[ordinal]);
-        assertThatThrownBy(() -> new FullVectors(file.channel, file.vectorsOffset, file.vectorsLength - 1, DIMENSION))
+        assertThatThrownBy(() -> new FullVectors(file.file, file.vectorsOffset, file.vectorsLength - 1, DIMENSION))
         .isInstanceOf(IOException.class);
-        assertThatThrownBy(() -> new FullVectors(file.channel, file.channel.size(), file.vectorsLength, DIMENSION))
+        assertThatThrownBy(() -> new FullVectors(file.file, file.file.size(), file.vectorsLength, DIMENSION))
         .isInstanceOf(IOException.class);
     }
 
@@ -431,7 +431,7 @@ public class GraphSearchTest
              FileChannel channel = FileChannel.open(path, StandardOpenOption.WRITE))
         {
             channel.write(ByteBuffer.allocate(Integer.BYTES).putInt(0, 7), damaged.layout.start(5));
-            RecordReader reader = new RecordReader(damaged.channel, damaged.layout, 2);
+            RecordReader reader = new RecordReader(damaged.file, damaged.layout, damaged.graph.getDegree(0), 2);
             reader.seek(damaged.layout.start(4));
             assertThat(reader.readInt()).isEqualTo(4);
             for (int i = 0; i < 2; i++)
@@ -439,6 +439,48 @@ public class GraphSearchTest
                 assertThatThrownBy(() -> reader.seek(damaged.layout.start(5))).isInstanceOf(IOException.class)
                                                                               .hasMessageContaining("node 5");
             }
+        }
+    }
+
+    /** Every byte of the neighbours of a node is changed in turn: a walk never sees a node that does not exist. */
+    @Test
+    public void testDamagedNeighboursAreReportedAsDamage() throws IOException
+    {
+        Path path = folder.getRoot().toPath().resolve("damaged-neighbours");
+        GraphFile.write(path, heapGraph, VectorData.values(vectors));
+        try (GraphFile damaged = new GraphFile(path);
+             FileChannel channel = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE))
+        {
+            RecordLayout layout = damaged.layout;
+            int degree = damaged.graph.getDegree(0);
+            int bytes = (1 + degree) * Integer.BYTES;
+            long count = layout.start(5) + layout.recordBytes - bytes;
+            ByteBuffer content = ByteBuffer.allocate(bytes);
+            channel.read(content, count);
+            int used = (1 + content.getInt(0)) * Integer.BYTES;
+            int refused = 0;
+            for (int i = 0; i < used; i++)
+            {
+                channel.write(ByteBuffer.wrap(new byte[]{ (byte) ~content.get(i) }), count + i);
+                RecordReader reader = new RecordReader(damaged.file, layout, degree, 1);
+                int number = content.getInt(i / 4 * 4) ^ 0xFF << 8 * (3 - i % 4);
+                boolean isValid = number >= 0 && (i < 4 ? number <= degree : number < layout.size);
+                if (isValid)
+                {
+                    reader.seek(layout.start(5));
+                }
+                else
+                {
+                    assertThatThrownBy(() -> reader.seek(layout.start(5)))
+                    .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("node 5 has neighbours");
+                    refused++;
+                }
+                channel.write(ByteBuffer.wrap(new byte[]{ content.get(i) }), count + i);
+            }
+            assertThat(refused).isGreaterThan(used / 2);
+            assertThatThrownBy(() -> new RecordReader(damaged.file, layout, degree, 0)).isInstanceOf(IllegalArgumentException.class);
+            RecordReader reader = new RecordReader(damaged.file, layout, degree, 1);
+            assertThatThrownBy(() -> reader.seek(layout.firstRecord - 1)).isInstanceOf(CorruptVectorFileException.class);
         }
     }
 

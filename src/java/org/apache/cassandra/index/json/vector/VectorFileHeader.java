@@ -17,9 +17,11 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
+import java.util.Set;
 import java.util.zip.CRC32C;
+
+import com.google.common.collect.Sets;
 
 /**
  * The first bytes of every file of a vector store. They tell a file from one of another kind, another store or another
@@ -43,6 +45,9 @@ final class VectorFileHeader
     {
         MANIFEST(1), LOG(2), GRAPH(3), IDS(4), TOKENS(5), KEYS(6), CODES(7), SHARED_NODES(8), CODEBOOK(9);
 
+        /** The kinds of the files of a segment. */
+        static final Set<Kind> OF_SEGMENT = Sets.immutableEnumSet(GRAPH, IDS, TOKENS, KEYS, CODES, SHARED_NODES);
+
         final int code;
 
         Kind(int code)
@@ -52,7 +57,8 @@ final class VectorFileHeader
     }
 
     static final int BYTES = 64;
-    static final int FORMAT = 1;
+    /** It grows with each change of a file, so that the files of an earlier build are refused and not found damaged. */
+    static final int FORMAT = 2;
     static final long MAGIC = 0x4A534F4E56454353L;
     static final int CHECKSUM_OFFSET = BYTES - Integer.BYTES;
 
@@ -85,21 +91,33 @@ final class VectorFileHeader
      * @throws UnsupportedVectorStoreException when the header is intact and of another format
      * @throws CorruptVectorFileException when it is not the header of this file
      */
-    static int check(FileChannel file, Path path, Kind kind, StoreId store, long number) throws IOException
+    static int check(ReadFile file, Kind kind, StoreId store, long number) throws IOException
     {
-        if (file.size() < BYTES)
-            throw new CorruptVectorFileException(path + " ends in its header, after " + file.size() + " bytes");
-        ByteBuffer header = ByteBuffer.allocate(BYTES);
-        VectorFiles.readFully(file, header, 0);
+        ByteBuffer header = ByteBuffer.allocate((int) Math.min(BYTES, file.size()));
+        file.readFully(header, 0);
         header.flip();
-        if (header.getLong(0) != MAGIC)
+        return check(header, file.path(), kind, store, number);
+    }
+
+    /**
+     * As {@link #check(ReadFile, Kind, StoreId, long)}.
+     *
+     * @param content an array with the start of the file, or all of it
+     */
+    static int check(ByteBuffer content, Path path, Kind kind, StoreId store, long number) throws IOException
+    {
+        if (content.capacity() < BYTES)
+            throw new CorruptVectorFileException(path + " ends in its header, after " + content.capacity() + " bytes");
+        if (content.getLong(0) != MAGIC)
             throw new CorruptVectorFileException(path + " is not a file of a vector store");
-        int checksum = checksum(header);
-        if (header.getInt(CHECKSUM_OFFSET) != checksum)
+        int checksum = checksum(content);
+        if (content.getInt(CHECKSUM_OFFSET) != checksum)
             throw new CorruptVectorFileException("The header of " + path + " does not match its checksum");
-        if (header.getInt(8) != FORMAT)
-            throw new UnsupportedVectorStoreException(path + " has the format " + header.getInt(8)
+        if (content.getInt(8) != FORMAT)
+            throw new UnsupportedVectorStoreException(path + " has the format " + content.getInt(8)
                                                       + " of vector stores, and this release knows " + FORMAT + " only");
+        ByteBuffer header = content.duplicate();
+        header.position(0).limit(BYTES);
         if (!header.equals(encode(kind, store, number)))
             throw new CorruptVectorFileException(path + " is another file than file " + number + " of kind " + kind
                                                  + " of the vector store " + store);

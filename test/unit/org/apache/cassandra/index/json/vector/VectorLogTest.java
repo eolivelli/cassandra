@@ -37,15 +37,18 @@ import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.fault.CrashKind;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
 import org.apache.cassandra.index.json.fault.FileDamage;
 import org.apache.cassandra.index.json.fault.FileFaults;
+import org.apache.cassandra.index.json.vector.SharedFiles.Listing;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.append;
+import static org.apache.cassandra.index.json.vector.StoreTester.assertIs;
 import static org.apache.cassandra.index.json.vector.StoreTester.replay;
 import static org.apache.cassandra.index.json.vector.StoreTester.source;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -96,20 +99,23 @@ public class VectorLogTest
 
     private VectorLog create() throws IOException
     {
-        VectorLog log = VectorLog.create(path, STORE, ENTRY, DIMENSION);
-        log.listed();
+        VectorLog log = VectorLog.create(directory(STORE), ENTRY);
+        log.setListing(Listing.LISTED);
         return log;
     }
 
     private VectorLog open() throws IOException
     {
-        VectorLog log = VectorLog.open(path, STORE, ENTRY, DIMENSION);
-        log.listed();
-        return log;
+        return VectorLog.open(directory(STORE), ENTRY, Listing.LISTED);
+    }
+
+    private StoreDirectory directory(StoreId store)
+    {
+        return new StoreDirectory(root, store, DIMENSION, VectorData.COSINE, MemoryLocker.NONE, Runnable::run);
     }
 
     /** Opens the file again and replays it. */
-    private VectorLog.Replay replayed(Source source, int count) throws IOException
+    private VectorLog.Scan replayed(Source source, int count) throws IOException
     {
         VectorLog log = open();
         try
@@ -129,12 +135,12 @@ public class VectorLogTest
         source.keys[7] = Bytes.wrap(new byte[SegmentKeys.MAX_KEY_BYTES]);
         VectorLog log = create();
         assertThat(log.length()).isEqualTo(VectorFileHeader.BYTES);
-        VectorReader reader = log.newReader();
+        VectorLog.Reader reader = log.newReader();
         for (int i = 0; i < 30; i++)
         {
             long position = log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
             // before the sync
-            assertThat(reader.readAt(position)).isEqualTo(source.vectors[i]);
+            assertThat(reader.vector(position)).isEqualTo(source.vectors[i]);
         }
         log.sync();
         assertThat(log.length()).isEqualTo(Files.size(path));
@@ -142,8 +148,8 @@ public class VectorLogTest
 
         // and it goes on after a restart
         log = open();
-        VectorLog.Replay replay = replay(log, source, 30);
-        assertThat(replay.cutBytes).isZero();
+        VectorLog.Scan replay = replay(log, source, 30);
+        assertThat(replay.tailBytes).isZero();
         assertThat(replay.damagedRecords).isZero();
         for (int i = 30; i < 50; i++)
             log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]);
@@ -157,26 +163,49 @@ public class VectorLogTest
     public void testLogWithoutRecords() throws IOException
     {
         create().release();
-        VectorLog.Replay replay = replayed(source(1, DIMENSION, 1), 0);
-        assertThat(replay.cutBytes).isZero();
+        VectorLog.Scan replay = replayed(source(1, DIMENSION, 1), 0);
+        assertThat(replay.tailBytes).isZero();
     }
 
     @Test
     public void testNothingIsAppendedBeforeTheManifestOrTheReplay() throws IOException
     {
         Source source = source(1, DIMENSION, 1);
-        VectorLog log = VectorLog.create(path, STORE, ENTRY, DIMENSION);
+        VectorLog log = VectorLog.create(directory(STORE), ENTRY);
         assertThatThrownBy(() -> append(log, source)).isInstanceOf(IllegalStateException.class);
-        log.sync();
-        log.listed();
+        assertThatThrownBy(log::sync).isInstanceOf(IllegalStateException.class);
+        log.setListing(Listing.LISTED);
         append(log, source);
         assertThatThrownBy(() -> log.replay(null)).isInstanceOf(IllegalStateException.class);
-        assertThatThrownBy(log::discard).isInstanceOf(IllegalStateException.class);
         assertThatThrownBy(() -> append(log, source(1, DIMENSION + 1, 1))).isInstanceOf(IllegalArgumentException.class);
         log.release();
         VectorLog reopened = open();
         assertThatThrownBy(() -> append(reopened, source)).isInstanceOf(IllegalStateException.class);
+        assertThatThrownBy(() -> reopened.scan(reopened.length(), null)).isInstanceOf(IllegalArgumentException.class);
         reopened.release();
+    }
+
+    /** While a change that removes the log is made, when it is in doubt, and after it. */
+    @Test
+    public void testNothingIsAppendedToALogThatIsRemoved() throws IOException
+    {
+        Source source = source(2, DIMENSION, 1);
+        VectorLog log = create();
+        append(log, source);
+        long length = log.length();
+        for (Listing listing : new Listing[]{ Listing.DOUBTFUL, Listing.REMOVED })
+        {
+            log.setListing(listing);
+            assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class);
+            assertThatThrownBy(log::sync).isInstanceOf(LogNotWritableException.class);
+            // who froze it still reads it
+            assertThat(log.scan(log.length(), (record, position) -> {}).records).isEqualTo(2);
+        }
+        assertThat(log.length()).isEqualTo(length);
+        log.setListing(Listing.LISTED);
+        append(log, source);
+        log.sync();
+        log.release();
     }
 
     /** The file ends at each byte of the last two records in turn. */
@@ -202,9 +231,9 @@ public class VectorLogTest
                 // what was not written is missing, or reads as zeros
                 byte[] torn = Arrays.copyOf(content, length);
                 Files.write(path, isFilled ? Arrays.copyOf(torn, content.length) : torn);
-                VectorLog.Replay replay = replayed(source, records);
+                VectorLog.Scan replay = replayed(source, records);
                 assertThat(Files.size(path)).isEqualTo(ends[records]);
-                assertThat(replay.cutBytes).isEqualTo((isFilled ? content.length : length) - ends[records]);
+                assertThat(replay.tailBytes).isEqualTo((isFilled ? content.length : length) - ends[records]);
                 assertThat(replay.damagedRecords).isZero();
             }
         }
@@ -213,7 +242,7 @@ public class VectorLogTest
         replay(log, source, 4);
         log.append(source.ids[4], source.tokens[4], source.keys[4], source.vectors[4]);
         log.release();
-        assertThat(replayed(source, 5).cutBytes).isZero();
+        assertThat(replayed(source, 5).tailBytes).isZero();
     }
 
     /** Each byte of a record in the middle is changed in turn. */
@@ -237,29 +266,196 @@ public class VectorLogTest
             FileDamage.flip(path, position, 1);
             VectorLog damaged = open();
             List<Long> ids = new ArrayList<>();
-            VectorLog.Replay replay = damaged.replay((id, token, key, vector, at) -> ids.add(id));
+            VectorLog.Scan replay = damaged.replay((record, at) -> ids.add(record.id));
+            assertThatThrownBy(() -> damaged.read(start + VectorLog.HEAD_BYTES)).isInstanceOf(CorruptVectorFileException.class);
             damaged.release();
-            if (position < start + VectorLog.HEAD_BYTES)
-            {
-                // nothing tells where the next record begins
-                assertThat(ids).containsExactly(source.ids[0], source.ids[1]);
-                assertThat(replay.cutBytes).isEqualTo(content.length - start);
-                assertThat(replay.damagedRecords).isZero();
-            }
-            else
-            {
-                assertThat(ids).containsExactly(source.ids[0], source.ids[1], source.ids[3], source.ids[4]);
-                assertThat(replay.cutBytes).isZero();
-                assertThat(replay.damagedRecords).isEqualTo(1);
-            }
+            // also when the head is damaged, which has the length of the record
+            assertThat(ids).containsExactly(source.ids[0], source.ids[1], source.ids[3], source.ids[4]);
+            assertThat(replay.tailBytes).isZero();
+            assertThat(replay.damagedBytes).isEqualTo(end - start);
+            assertThat(replay.damagedRecords).isEqualTo(position < start + VectorLog.HEAD_BYTES ? 0 : 1);
+            assertThat(Files.size(path)).isEqualTo(content.length);
         }
 
         // a damaged record with nothing good behind it is a part of the torn tail
         Files.write(path, Arrays.copyOf(content, (int) end));
         FileDamage.flip(path, end - 1, 1);
-        VectorLog.Replay replay = replayed(source, 2);
+        VectorLog.Scan replay = replayed(source, 2);
         assertThat(replay.damagedRecords).isZero();
-        assertThat(replay.cutBytes).isEqualTo(end - start);
+        assertThat(replay.damagedBytes).isZero();
+        assertThat(replay.tailBytes).isEqualTo(end - start);
+    }
+
+    /** The next intact record is far behind: after the longest key, damaged records and the end of a buffer. */
+    @Test
+    public void testNextRecordIsFoundAnywhere() throws IOException
+    {
+        Source source = source(40, DIMENSION, 1);
+        for (int i = 10; i < 39; i++)
+            source.keys[i] = Bytes.wrap(new byte[SegmentKeys.MAX_KEY_BYTES]);
+        VectorLog log = create();
+        List<Long> positions = new ArrayList<>();
+        for (int i = 0; i < 40; i++)
+            positions.add(log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]));
+        log.release();
+        // from the head of one to the head of the last but one
+        for (int i = 10; i < 38; i++)
+            FileDamage.flip(path, positions.get(i) - 1, 1);
+        // and a head that is intact before a body that is not
+        FileDamage.flip(path, positions.get(38), 1);
+
+        VectorLog damaged = open();
+        List<Long> ids = new ArrayList<>();
+        VectorLog.Scan replay = damaged.replay((record, position) -> ids.add(record.id));
+        assertThat(ids).hasSize(11).endsWith(source.ids[9], source.ids[39]);
+        assertThat(replay.damagedBytes).isEqualTo(positions.get(39) - positions.get(10));
+        assertThat(replay.tailBytes).isZero();
+        damaged.release();
+    }
+
+    /** A freeze reads the records that the log had at one moment, while others are appended. */
+    @Test
+    public void testLogInUseIsRead() throws IOException
+    {
+        Source source = source(9, DIMENSION, 1);
+        VectorLog log = create();
+        List<Long> positions = new ArrayList<>();
+        for (int i = 0; i < 5; i++)
+            positions.add(log.append(source.ids[i], source.tokens[i], source.keys[i], source.vectors[i]));
+        long end = log.length();
+        int[] read = new int[1];
+        VectorLog.Scan scan = log.scan(end, (record, position) -> {
+            assertIs(record, source, read[0]);
+            assertThat(position).isEqualTo(positions.get(read[0]));
+            int next = 5 + read[0]++;
+            if (next < 9)
+                log.append(source.ids[next], source.tokens[next], source.keys[next], source.vectors[next]);
+        });
+        assertThat(scan.records).isEqualTo(5);
+        assertThat(scan.tailBytes).isZero();
+        assertThat(log.length()).isGreaterThan(end);
+        assertIs(log.read(positions.get(3)), source, 3);
+        assertThatThrownBy(() -> log.scan(log.length() + 1, null)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> log.read(log.length() + 5)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> log.read(0)).isInstanceOf(IllegalArgumentException.class);
+        assertThatThrownBy(() -> log.read(positions.get(3) + 1)).isInstanceOf(CorruptVectorFileException.class);
+        log.release();
+        replayed(source, 9);
+    }
+
+    /** What is appended while the sync runs is not durable because of it. */
+    @Test
+    public void testSyncCountsOnlyWhatWasAppendedBeforeIt() throws IOException
+    {
+        Source source = source(2, DIMENSION, 1);
+        VectorLog log = create();
+        log.append(source.ids[0], source.tokens[0], source.keys[0], source.vectors[0]);
+        long before = log.length();
+        boolean[] isAppended = new boolean[1];
+        try (Fault ignored = faults.beforeEachOperation(file -> file.endsWith("log-4"), () -> {
+            if (isAppended[0])
+                return;
+            isAppended[0] = true;
+            log.append(source.ids[1], source.tokens[1], source.keys[1], source.vectors[1]);
+        }))
+        {
+            log.sync();
+        }
+        assertThat(log.length()).isGreaterThan(before);
+        assertThat(log.syncedLength()).isEqualTo(before);
+        log.sync();
+        assertThat(log.syncedLength()).isEqualTo(log.length());
+        log.release();
+    }
+
+    /** The system does not read the file: nothing is cut, and the next try finds everything. */
+    @Test
+    public void testLogThatCannotBeRead() throws IOException
+    {
+        Source source = source(3, DIMENSION, 1);
+        VectorLog log = create();
+        append(log, source);
+        log.release();
+        long length = Files.size(path);
+        VectorLog opened;
+        try (Fault ignored = faults.beforeEachOperation(file -> file.endsWith("log-4"), () -> { throw new IOException("Input/output error"); }))
+        {
+            opened = open();
+        }
+        assertThat(opened.state()).isEqualTo(FileState.UNREADABLE);
+        assertThat(opened.failure()).hasMessage("Input/output error");
+        assertThatThrownBy(() -> opened.replay(null)).isInstanceOf(IllegalStateException.class).hasMessageContaining("is UNREADABLE");
+        opened.release();
+
+        VectorLog interrupted = open();
+        int[] reads = new int[1];
+        try (Fault ignored = faults.beforeEachOperation(file -> file.endsWith("log-4"), () -> {
+            if (reads[0]++ == 3)
+                throw new IOException("Input/output error");
+        }))
+        {
+            assertThatThrownBy(() -> interrupted.replay((record, position) -> {})).isInstanceOf(IOException.class);
+        }
+        assertThat(interrupted.state()).isEqualTo(FileState.UNREADABLE);
+        interrupted.release();
+        assertThat(Files.size(path)).isEqualTo(length);
+        replayed(source, 3);
+    }
+
+    @Test
+    public void testReplayThatCannotBeSynced() throws IOException
+    {
+        Source source = source(3, DIMENSION, 1);
+        VectorLog log = create();
+        append(log, source);
+        log.release();
+        VectorLog reopened = open();
+        List<Long> ids = new ArrayList<>();
+        try (Fault ignored = faults.failSyncs(file -> file.endsWith("log-4")))
+        {
+            assertThatThrownBy(() -> reopened.replay((record, position) -> ids.add(record.id))).isInstanceOf(IOException.class);
+        }
+        assertThat(ids).hasSize(3);
+        assertThat(reopened.syncedLength()).isLessThan(reopened.length());
+        assertThatThrownBy(() -> append(reopened, source)).isInstanceOf(LogNotWritableException.class);
+        assertThatThrownBy(reopened::sync).isInstanceOf(IOException.class).hasMessageContaining("not durable");
+        assertThat(reopened.scan(reopened.length(), (record, position) -> {}).records).isEqualTo(3);
+        reopened.release();
+    }
+
+    @Test
+    public void testInterruptedThreadIsTurnedAway() throws IOException
+    {
+        Source source = source(2, DIMENSION, 1);
+        VectorLog log = create();
+        append(log, source);
+        Thread.currentThread().interrupt();
+        try
+        {
+            assertThatThrownBy(() -> append(log, source)).isInstanceOf(OperationStoppedException.class);
+            assertThatThrownBy(log::sync).isInstanceOf(OperationStoppedException.class);
+            assertThatThrownBy(() -> log.scan(log.length(), null)).isInstanceOf(OperationStoppedException.class);
+        }
+        finally
+        {
+            assertThat(Thread.interrupted()).isTrue();
+        }
+        append(log, source);
+        log.sync();
+        log.release();
+    }
+
+    @Test
+    public void testFailedCreationLeavesNoFile()
+    {
+        for (boolean isSync : new boolean[]{ false, true })
+        {
+            try (Fault ignored = isSync ? faults.failSyncs(file -> file.endsWith("log-4")) : faults.failWrites(file -> file.endsWith("log-4")))
+            {
+                assertThatThrownBy(this::create).isInstanceOf(IOException.class);
+            }
+            assertThat(path).doesNotExist();
+        }
     }
 
     /** A record has a good checksum only at its place in its file. */
@@ -282,9 +478,9 @@ public class VectorLogTest
         System.arraycopy(VectorFileHeader.encode(VectorFileHeader.Kind.LOG, new StoreId(StoreTester.NONCE, 2), 4).array(), 0,
                          ofAnother, 0, VectorFileHeader.BYTES);
         Files.write(path, ofAnother);
-        assertThatThrownBy(this::open).isInstanceOf(CorruptVectorFileException.class);
-        VectorLog other = VectorLog.open(path, new StoreId(StoreTester.NONCE, 2), ENTRY, DIMENSION);
-        assertThat(replay(other, source, 0).cutBytes).isEqualTo(2L * record);
+        assertLost();
+        VectorLog other = VectorLog.open(directory(new StoreId(StoreTester.NONCE, 2)), ENTRY, Listing.LISTED);
+        assertThat(replay(other, source, 0).tailBytes).isEqualTo(2L * record);
         other.release();
     }
 
@@ -335,11 +531,9 @@ public class VectorLogTest
 
             List<Long> ids = new ArrayList<>();
             VectorLog reopened = open();
-            reopened.replay((id, token, key, vector, position) -> {
-                int i = (int) (id - source.ids[0]) / 3;
-                assertThat(key).isEqualTo(source.keys[i]);
-                assertThat(vector).isEqualTo(source.vectors[i]);
-                ids.add(id);
+            reopened.replay((record, position) -> {
+                assertIs(record, source, (int) (record.id - source.ids[0]) / 3);
+                ids.add(record.id);
             });
             reopened.release();
             assertThat(ids).startsWith(source.ids[0], source.ids[1], source.ids[2]).doesNotHaveDuplicates().isSorted();
@@ -347,7 +541,7 @@ public class VectorLogTest
     }
 
     @Test
-    public void testNothingIsWrittenAfterAFailedWrite() throws IOException
+    public void testRecordsBeforeAFailedWriteCanBeSynced() throws IOException
     {
         Source source = source(3, DIMENSION, 1);
         VectorLog log = create();
@@ -356,10 +550,12 @@ public class VectorLogTest
         {
             assertThatThrownBy(() -> append(log, source)).isInstanceOf(IOException.class).hasMessageContaining("No space");
         }
-        assertThatThrownBy(() -> append(log, source)).isInstanceOf(IOException.class).hasMessageContaining("is not written any more");
-        assertThatThrownBy(log::sync).isInstanceOf(IOException.class).hasMessageContaining("not durable");
+        assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class).hasMessageContaining("is not written any more");
+        log.sync();
+        assertThat(log.syncedLength()).isEqualTo(log.length());
+        disk.crash(CrashKind.MACHINE, root).restore();
         log.release();
-        assertThat(replayed(source, 1).cutBytes).isEqualTo(10);
+        assertThat(replayed(source, 1).tailBytes).isEqualTo(10);
     }
 
     @Test
@@ -374,7 +570,7 @@ public class VectorLogTest
         }
         // the records may be lost although another sync would succeed
         assertThatThrownBy(log::sync).isInstanceOf(IOException.class).hasMessageContaining("not durable");
-        assertThatThrownBy(() -> append(log, source)).isInstanceOf(IOException.class);
+        assertThatThrownBy(() -> append(log, source)).isInstanceOf(LogNotWritableException.class);
         log.release();
     }
 
@@ -416,7 +612,7 @@ public class VectorLogTest
         log.release();
         VectorLog reopened = open();
         List<Long> ids = new ArrayList<>();
-        reopened.replay((id, token, key, vector, position) -> ids.add(id));
+        reopened.replay((record, position) -> ids.add(record.id));
         reopened.release();
         assertThat(ids).hasSize(200).doesNotHaveDuplicates();
     }
@@ -428,6 +624,16 @@ public class VectorLogTest
         {
             file.write(VectorFileHeader.encode(VectorFileHeader.Kind.IDS, STORE, 4));
         }
-        assertThatThrownBy(this::open).isInstanceOf(CorruptVectorFileException.class);
+        assertLost();
+        Files.delete(path);
+        assertLost();
+    }
+
+    private void assertLost() throws IOException
+    {
+        VectorLog log = open();
+        assertThat(log.state()).isEqualTo(FileState.LOST);
+        assertThatThrownBy(log::newReader).isInstanceOf(IllegalStateException.class).hasMessageContaining("is LOST");
+        log.release();
     }
 }

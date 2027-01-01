@@ -16,7 +16,8 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
+import java.nio.ByteBuffer;
+import java.util.Objects;
 
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
@@ -34,7 +35,7 @@ public final class FullVectors
     /**
      * @param length in bytes, of all the vectors
      */
-    FullVectors(FileChannel file, long offset, long length, int dimension) throws IOException
+    FullVectors(ReadFile file, long offset, long length, int dimension) throws IOException
     {
         vectorBytes = dimension * Float.BYTES;
         if (length % vectorBytes != 0 || offset + length > file.size())
@@ -48,8 +49,12 @@ public final class FullVectors
     /** @return the vector, valid until the next call */
     public VectorFloat<?> read(int ordinal) throws IOException
     {
-        if (ordinal < 0 || ordinal >= size)
-            throw new IndexOutOfBoundsException("No vector " + ordinal + " among " + size);
-        return reader.readAt(offset + ordinal * (long) vectorBytes);
+        return reader.readAt(offset + Objects.checkIndex(ordinal, size) * (long) vectorBytes);
+    }
+
+    /** @return the bytes of the last vector that was read */
+    ByteBuffer bytes()
+    {
+        return reader.bytes();
     }
 }

@@ -18,9 +18,7 @@ package org.apache.cassandra.index.json.vector;
 import java.io.EOFException;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
-import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
@@ -31,14 +29,14 @@ import org.apache.cassandra.io.util.DataInputBuffer;
 import org.apache.cassandra.io.util.DataOutputBuffer;
 
 /**
- * The set of files of a store, which is enough to open it. A file holds one version and is never changed: after the
+ * The set of files of a store, which is enough to open it. A version is never changed, and is in two copies: after the
  * header come the length of the content in four bytes, the content, and the CRC32C of the length and the content, which
  * begins with the checksum of the header. The content, in the format of {@link java.io.DataOutput}:
  * <pre>
  * boot counter of the process that wrote it, 8 bytes
  * dimension, 4; next number of a file, 8
- * number of codebooks, 4; for each: number, 8; kind, UTF; version of the encoding, 4; bytes of a code, 4; length, 8, and
- *     checksum, 4, of the file
+ * number of codebooks, 4; for each: number, 8; kind, UTF; version of the encoding, 4; bytes of a code, 4; number of
+ *     the training, 8; vectors at the training, 8; length, 8, and checksum, 4, of the file
  * number of segments, 4; for each what {@link SegmentEntry} writes
  * number of logs, 4; for each: number, 8; kind, 1
  * </pre>
@@ -82,6 +80,8 @@ final class Manifest
                 out.writeUTF(codebook.kind);
                 out.writeInt(codebook.encoding);
                 out.writeInt(codebook.codeBytes);
+                out.writeLong(codebook.training);
+                out.writeLong(codebook.trainedVectors);
                 SegmentEntry.write(out, codebook.file);
             }
             out.writeInt(segments.size());
@@ -117,25 +117,28 @@ final class Manifest
     }
 
     /**
-     * @throws CorruptVectorFileException when the file is damaged
-     * @throws UnsupportedVectorStoreException when this release does not know its format, or a codebook
+     * @throws IOException as {@link TwoCopies#read}, and an {@link UnsupportedVectorStoreException} also when this release
+     * does not know a codebook
      */
-    static Manifest read(Path path, StoreId store, long version) throws IOException
+    static TwoCopies<Manifest> read(StoreDirectory directory, long version) throws IOException
     {
-        ByteBuffer content;
-        try (FileChannel file = FileChannel.open(path, StandardOpenOption.READ))
-        {
-            int seed = VectorFileHeader.check(file, path, VectorFileHeader.Kind.MANIFEST, store, version);
-            long length = file.size() - VectorFileHeader.BYTES - 2 * Integer.BYTES;
-            if (length < 0 || length > Integer.MAX_VALUE)
-                throw new CorruptVectorFileException(path + " has " + file.size() + " bytes");
-            ByteBuffer body = ByteBuffer.allocate((int) (file.size() - VectorFileHeader.BYTES));
-            VectorFiles.readFully(file, body, VectorFileHeader.BYTES);
-            content = body.duplicate();
-            content.position(Integer.BYTES).limit(Integer.BYTES + (int) length);
-            if (body.getInt(0) != length || body.getInt(content.limit()) != checksum(seed, content))
-                throw new CorruptVectorFileException(path + " does not match its checksum");
-        }
+        return TwoCopies.read(directory, VectorFileHeader.Kind.MANIFEST, version,
+                              (file, path) -> parse(file, path, directory.id, version));
+    }
+
+    /** @param file the whole file, whose header was checked */
+    static Manifest parse(ByteBuffer file, Path path, StoreId store, long version) throws IOException
+    {
+        int length = file.capacity() - VectorFileHeader.BYTES - 2 * Integer.BYTES;
+        if (length < 0)
+            throw new CorruptVectorFileException(path + " has " + file.capacity() + " bytes");
+        file.position(VectorFileHeader.BYTES);
+        ByteBuffer body = file.slice();
+        ByteBuffer content = body.duplicate();
+        content.position(Integer.BYTES).limit(Integer.BYTES + length);
+        if (body.getInt(0) != length
+            || body.getInt(content.limit()) != checksum(file.getInt(VectorFileHeader.CHECKSUM_OFFSET), content))
+            throw new CorruptVectorFileException(path + " does not match its checksum");
         try (DataInputBuffer in = new DataInputBuffer(content, false))
         {
             Manifest manifest = read(in, store, version);
@@ -160,7 +163,7 @@ final class Manifest
         for (int left = in.readInt(); left > 0; left--)
         {
             Codebook.Entry codebook = new Codebook.Entry(in.readLong(), in.readUTF(), in.readInt(), in.readInt(),
-                                                         SegmentEntry.readSum(in));
+                                                         in.readLong(), in.readLong(), SegmentEntry.readSum(in));
             if (!codebook.kind.equals(Codebook.PQ) || codebook.encoding != Codebook.PQ_ENCODING)
                 throw new UnsupportedVectorStoreException("The vector store " + store + " has a codebook of the kind '"
                                                           + codebook.kind + "' with version " + codebook.encoding
@@ -198,15 +201,21 @@ final class Manifest
         for (Codebook.Entry codebook : codebooks)
             known.add(codebook.number);
         Set<Long> numbers = new HashSet<>(known);
+        int count = codebooks.size() + segments.size() + logs.size();
         for (SegmentEntry segment : segments)
         {
             if (segment.codebook != SegmentEntry.NO_CODEBOOK && !known.contains(segment.codebook))
                 return "segment " + segment.number + " needs the codebook " + segment.codebook + ", which is not listed";
             numbers.add(segment.number);
+            if (segment.codesNumber != segment.number)
+            {
+                numbers.add(segment.codesNumber);
+                count++;
+            }
         }
         for (VectorLog.Entry log : logs)
             numbers.add(log.number);
-        if (numbers.size() != codebooks.size() + segments.size() + logs.size())
+        if (numbers.size() != count)
             return "two files have the same number";
         for (long number : numbers)
         {

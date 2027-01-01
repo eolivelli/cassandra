@@ -19,23 +19,51 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.atomic.AtomicInteger;
+import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 /**
- * Open files of a store that searches and snapshots use while the store replaces them. The store holds a reference while
- * it is open and its manifest lists the files. The last one to release closes them, and deletes them when the
- * manifest no longer has them.
+ * Files of a store that searches and snapshots use while the store replaces them. Each {@link FileSet} that has them
+ * holds a reference, and so does who made them until a change has added them. After the last one is released the
+ * executor of the store closes the files, and deletes those that no manifest ever had. Those that a manifest had are
+ * deleted by the change that removes them, once nobody has them open.
  */
 abstract class SharedFiles
 {
     private static final Logger logger = LoggerFactory.getLogger(SharedFiles.class);
 
+    /** What the manifests say of the files. */
+    enum Listing
+    {
+        /** None has them. */
+        NEW,
+        /** The one that a restart finds has them. */
+        LISTED,
+        /** A change that is being made, or that failed half-way, adds or removes them: a restart finds them or not. */
+        DOUBTFUL,
+        /** The one that a restart finds does not have them any more. */
+        REMOVED
+    }
+
+    final StoreDirectory directory;
     private final AtomicInteger references = new AtomicInteger(1);
-    private volatile boolean isObsolete;
-    private volatile boolean isListed;
+    // guarded by this; volatile for the reads
+    private volatile Listing listing;
+    private boolean isDisposed;
+
+    private volatile FileState state = FileState.READY;
+    @Nullable
+    private volatile IOException failure;
+
+    SharedFiles(StoreDirectory directory, Listing listing)
+    {
+        this.directory = directory;
+        this.listing = listing;
+    }
 
     /**
      * @return whether the files stay open until {@link #release}; {@code false} once they are closed
@@ -52,6 +80,10 @@ abstract class SharedFiles
         return false;
     }
 
+    /**
+     * Gives a reference back. The last one of files that no manifest has, as those that were written and are not wanted,
+     * deletes them. The caller waits for no file: it can be a search.
+     */
     public final void release()
     {
         int left = references.decrementAndGet();
@@ -59,49 +91,100 @@ abstract class SharedFiles
             throw new IllegalStateException("The files " + paths() + " were released more often than acquired");
         if (left > 0)
             return;
-        closeFiles();
-        if (!isObsolete)
-            return;
-        for (Path path : paths())
+        try
         {
-            try
-            {
-                Files.deleteIfExists(path);
-            }
-            catch (IOException e)
-            {
-                logger.warn("Cannot delete {}; the next start of the store will", path, e);
-            }
+            directory.cleaner.execute(this::dispose);
+        }
+        catch (RejectedExecutionException e)
+        {
+            // the process ends
+            dispose();
         }
     }
 
-    /** Releases the reference of the store: no durable manifest lists the files any more, or none ever did. */
-    final void retire()
+    private void dispose()
     {
-        isObsolete = true;
-        release();
+        try
+        {
+            closeFiles();
+        }
+        catch (RuntimeException e)
+        {
+            logger.error("Cannot close the files {}", paths(), e);
+        }
+        directory.closed(paths());
+        synchronized (this)
+        {
+            isDisposed = true;
+            if (listing != Listing.NEW)
+                return;
+        }
+        directory.delete(ownPaths());
     }
 
-    /** A manifest lists the files, or may: a commit failed after it had named the manifest. */
-    final void listed()
+    /**
+     * After a change that failed half-way, a later manifest does not have the files: they are what they were before.
+     */
+    final void notListed()
     {
-        isListed = true;
+        synchronized (this)
+        {
+            listing = Listing.NEW;
+            if (!isDisposed)
+                return;
+        }
+        directory.delete(ownPaths());
     }
 
-    final boolean isListed()
+    /** A file that stays is only a matter of space: the next start of the store deletes it. */
+    static void delete(Path path)
     {
-        return isListed;
+        try
+        {
+            Files.deleteIfExists(path);
+        }
+        catch (IOException e)
+        {
+            logger.warn("Cannot delete {}; the next start of the store will", path, e);
+        }
     }
 
-    /** Closes and deletes files that were written and that no {@link VectorStoreFiles.Change} has added. */
-    public final void discard()
+    final Listing listing()
     {
-        if (isListed)
-            throw new IllegalStateException("A manifest can have the files " + paths());
-        retire();
+        return listing;
     }
 
+    final synchronized void setListing(Listing listing)
+    {
+        this.listing = listing;
+    }
+
+    public FileState state()
+    {
+        return state;
+    }
+
+    /** @return why the state is not {@link FileState#READY} */
+    @Nullable
+    public IOException failure()
+    {
+        return failure;
+    }
+
+    final void fail(FileState state, IOException failure)
+    {
+        this.failure = failure;
+        this.state = state;
+    }
+
+    /** @return every file that the manifest has for this object */
     abstract List<Path> paths();
+
+    /** @return those that were written for this object, and for no other */
+    List<Path> ownPaths()
+    {
+        return paths();
+    }
 
     /** Closes whatever is open. */
     abstract void closeFiles();

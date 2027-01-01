@@ -254,7 +254,7 @@ public final class VectorMeasurements
               pq.compressorSize() >> 10);
         FileChannel file = create("codes-" + codeBytes);
         CodeFiles.write(codes, file);
-        return new Code(name, codes, CodeFiles.cosine(pq, file), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes),
+        return new Code(name, codes, CodeFiles.cosine(pq, directory.resolve("codes-" + codeBytes)), BuildScoreProvider.pqBuildScoreProvider(COSINE, codes),
                         file);
     }
 
@@ -269,7 +269,7 @@ public final class VectorMeasurements
         CodeFiles.write(codes, file);
         print("  %s: %d bytes a code (%d in the file of the prototype), model %d KB of heap, %d KB in a file", name,
               codes.getCompressedSize(), file.size() / vectors.length, ash.ramBytesUsed() >> 10, ash.compressorSize() >> 10);
-        return new Code(name, codes, CodeFiles.cosine(ash, file), BuildScoreProvider.ashBuildScoreProvider(codes), file);
+        return new Code(name, codes, CodeFiles.cosine(ash, directory.resolve("codes-ash")), BuildScoreProvider.ashBuildScoreProvider(codes), file);
     }
 
     private void codes() throws Exception
@@ -546,7 +546,7 @@ public final class VectorMeasurements
             try (FileChannel codesFile = create("codes-identical"))
             {
                 CodeFiles.write(codes, codesFile);
-                MappedCodes mapped = CodeFiles.cosine(pq, codesFile);
+                MappedCodes mapped = CodeFiles.cosine(pq, directory.resolve("codes-identical"));
                 ImmutableGraphIndex graph = timed("graph", count, () ->
                     VectorData.build(BuildScoreProvider.pqBuildScoreProvider(COSINE, codes), vectors, pool));
                 reachable(graph, group);

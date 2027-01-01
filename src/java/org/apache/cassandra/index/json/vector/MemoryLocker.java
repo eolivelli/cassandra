@@ -20,36 +20,40 @@ import javax.annotation.Nullable;
 
 /**
  * Keeps mapped files in memory, within the limits of the node. The stores call it for the ids, the codes and the shared
- * nodes of a segment.
+ * nodes of a segment, in pieces: a lock or an unlock of a large range stops every other mapping of the process for as
+ * long as it takes.
  */
 public interface MemoryLocker
 {
+    /** The pieces are not longer than this. */
+    int PIECE_BYTES = 16 << 20;
+
     /** Locks nothing. */
     MemoryLocker NONE = new MemoryLocker()
     {
         @Override
-        public String lock(ByteBuffer range)
+        public String lock(ByteBuffer piece)
         {
             return "disabled";
         }
 
         @Override
-        public void unlock(ByteBuffer range)
+        public void unlock(ByteBuffer piece)
         {
         }
     };
 
     /**
-     * Blocks until the whole range is in memory: it is called neither by a read nor under a lock that a read takes.
+     * Blocks until the piece is in memory: it is called neither by a read nor under a lock that a read takes.
      *
-     * @param range a whole mapping
-     * @return why the range is not locked, {@code null} when it is
+     * @param piece a part of a mapping that begins at a page, and has no page in common with another piece
+     * @return why the piece is not locked, {@code null} when it is
      */
     @Nullable
-    String lock(ByteBuffer range);
+    String lock(ByteBuffer piece);
 
     /**
-     * Called once for each range that was locked, before it is unmapped.
+     * Called once for each piece that was locked, before it is unmapped.
      */
-    void unlock(ByteBuffer range);
+    void unlock(ByteBuffer piece);
 }

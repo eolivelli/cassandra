@@ -17,7 +17,6 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 
 import io.github.jbellis.jvector.vector.VectorizationProvider;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
@@ -25,14 +24,14 @@ import io.github.jbellis.jvector.vector.types.VectorFloat;
 /**
  * Reads vectors of a file, each with one positional read. The components are floats, big endian. For one thread.
  */
-public final class VectorReader
+final class VectorReader
 {
-    private final FileChannel file;
+    private final ReadFile file;
     private final float[] values;
     private final VectorFloat<?> vector;
     private final ByteBuffer buffer;
 
-    VectorReader(FileChannel file, int dimension)
+    VectorReader(ReadFile file, int dimension)
     {
         this.file = file;
         this.values = new float[dimension];
@@ -41,11 +40,18 @@ public final class VectorReader
     }
 
     /** @return the vector at a position of the file, valid until the next call */
-    public VectorFloat<?> readAt(long position) throws IOException
+    VectorFloat<?> readAt(long position) throws IOException
     {
         buffer.clear();
-        VectorFiles.readFully(file, buffer, position);
+        file.readFully(buffer, position);
         return decode(buffer);
+    }
+
+    /** @return the bytes of the last vector that was read */
+    ByteBuffer bytes()
+    {
+        buffer.position(0);
+        return buffer;
     }
 
     /** @return the vector at the start of the bytes, valid until the next call */

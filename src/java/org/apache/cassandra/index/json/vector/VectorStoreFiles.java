@@ -24,12 +24,16 @@ import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashSet;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeMap;
+import java.util.concurrent.Executor;
+import java.util.concurrent.RejectedExecutionException;
 import javax.annotation.Nullable;
 
 import org.slf4j.Logger;
@@ -39,18 +43,23 @@ import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
 import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 
+import org.apache.cassandra.index.json.vector.SharedFiles.Listing;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 
 /**
  * The files of one vector store: its segments, logs and codebooks, and the manifest, which says which of them there are.
  * They are in {@code <directory of the stores>/<creation nonce of the index>/<incarnation>}.
  * <p>
- * A new file is written and synced before a {@link Change} adds it. The change writes a new manifest, and only when that
- * is durable are the files deleted that it does not list, once nobody uses them. So a crash finds the old or the new
- * set, each complete. {@link #open} deletes what neither has.
+ * A new file is written and synced before a {@link Change} adds it. The change writes the next version of the manifest,
+ * in two copies, and only when both are durable are the files deleted that it does not list, once nobody uses them. So a
+ * crash finds the old or the new set, each complete. {@link #open} deletes what neither has. One copy of a version is
+ * enough, and no older version ever takes the place of a newer one, whose files would be deleted.
  * <p>
- * The newest manifest and the one before it are kept. The older one only serves when the newest is damaged: the files
- * that it alone lists are deleted, and are then reported as lost.
+ * <b>Threads.</b> Every method can be called by any thread. Changes wait for each other, and for the disk; {@link
+ * #acquire} waits for nothing. A thread that writes, or opens the store, must not be interrupted: the interrupt closes
+ * the file that it uses. One that is interrupted already at the call gets an {@link
+ * org.apache.cassandra.index.json.engine.OperationStoppedException} and has changed nothing. So does one that is
+ * interrupted while it reads, and the other readers of the file are not affected.
  */
 public final class VectorStoreFiles implements Closeable
 {
@@ -58,40 +67,44 @@ public final class VectorStoreFiles implements Closeable
 
     private final StoreDirectory directory;
     private final long bootCounter;
+    /** Replaced under this. */
+    private volatile FileSet current;
+    private volatile boolean isClosed;
 
     // guarded by this
-    private Manifest manifest;
     private long nextVersion;
     private long nextFile;
-    /** Why no manifest is written any more: which of the last two a restart finds is not known. */
+    /** Why it is not known which version a restart finds: the one of {@link #current}, or one that failed half-way. */
     @Nullable
-    private IOException failure;
-    private boolean isClosed;
+    private Throwable failure;
+    /** What the versions that failed half-way would have added. */
+    private final Set<SharedFiles> inDoubt = Collections.newSetFromMap(new IdentityHashMap<>());
+    private final List<Long> versionsInDoubt = new ArrayList<>();
 
-    // by number, replaced under this
-    private volatile Map<Long, VectorSegment> segments = Map.of();
-    private volatile Map<Long, VectorLog> logs = Map.of();
-    private volatile Map<Long, Codebook> codebooks = Map.of();
-    private final Map<Long, IOException> damagedFiles = new TreeMap<>();
-
-    private VectorStoreFiles(StoreDirectory directory, long bootCounter, Manifest manifest, long nextVersion, long nextFile)
+    private VectorStoreFiles(StoreDirectory directory, long bootCounter, FileSet files, long nextVersion, long nextFile)
     {
         this.directory = directory;
         this.bootCounter = bootCounter;
-        this.manifest = manifest;
+        this.current = files;
         this.nextVersion = nextVersion;
         this.nextFile = nextFile;
     }
 
-    /** What the vectors of a store have in common, from the definition of its index. */
+    /** What the vectors of a store have in common, from the definition of its index, and what the node gives it. */
     public static final class Options
     {
         final String nonce;
         final int dimension;
         final VectorSimilarityFunction similarity;
         final MemoryLocker locker;
+        final Executor cleaner;
 
-        public Options(String nonce, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker)
+        /**
+         * @param cleaner runs what would keep a search waiting: it closes, unlocks and deletes files that are not used any
+         * more, and reads the files of an opened store into memory. Its threads are not interrupted
+         */
+        public Options(String nonce, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker,
+                       Executor cleaner)
         {
             if (dimension <= 0)
                 throw new IllegalArgumentException("A vector cannot have the dimension " + dimension);
@@ -99,6 +112,7 @@ public final class VectorStoreFiles implements Closeable
             this.dimension = dimension;
             this.similarity = similarity;
             this.locker = locker;
+            this.cleaner = cleaner;
         }
     }
 
@@ -106,7 +120,7 @@ public final class VectorStoreFiles implements Closeable
     {
         return new StoreDirectory(stores.toAbsolutePath().resolve(options.nonce).resolve(Long.toString(incarnation)),
                                   new StoreId(options.nonce, incarnation), options.dimension, options.similarity,
-                                  options.locker);
+                                  options.locker, options.cleaner);
     }
 
     /**
@@ -118,83 +132,87 @@ public final class VectorStoreFiles implements Closeable
      */
     public static VectorStoreFiles create(Path stores, Options options, long bootCounter) throws IOException
     {
+        ReadFile.checkNotInterrupted();
         List<Long> incarnations = incarnations(stores.resolve(options.nonce));
         StoreDirectory directory = directory(stores, options, incarnations.isEmpty() ? 1 : incarnations.get(0) + 1);
         VectorFiles.createDirectories(directory.path);
         Manifest empty = new Manifest(1, bootCounter, options.dimension, 1, List.of(), List.of(), List.of());
-        VectorStoreFiles store = new VectorStoreFiles(directory, bootCounter, empty, 1, 1);
-        store.writeManifest(List.of(), List.of(), List.of());
-        return store;
+        writeCopies(directory, empty);
+        publishCopies(directory, empty.version);
+        return new VectorStoreFiles(directory, bootCounter,
+                                    new FileSet(directory, empty, List.of(), List.of(), List.of()), 2, 1);
     }
 
     /**
-     * Opens the highest incarnation that has a valid manifest, and deletes the files that the manifest does not list and
-     * the other incarnations. Nothing is deleted when it throws.
+     * Opens the highest incarnation that has a manifest, and deletes the files that the manifest does not list and the
+     * other incarnations. Nothing is deleted when it throws.
      * <p>
-     * A segment, a log or a codebook that is damaged does not prevent it: see {@link VectorSegment#state} and
-     * {@link #damagedFiles}. They stay in the manifest until a {@link Change} removes them. Each log has to be replayed.
+     * A segment, a log or a codebook that is damaged or cannot be read does not prevent it: see its state. It stays in the
+     * manifest until a {@link Change} removes it. Each log that is ready has to be replayed. The files that searches read
+     * at every step are read into memory meanwhile.
      *
      * @return {@code null} when the index has no store in the directory
-     * @throws CorruptVectorFileException when there is one, and no manifest is valid
+     * @throws CorruptVectorFileException when there is one, and its manifest is damaged
      * @throws UnsupportedVectorStoreException when this release does not know its format or a codebook
+     * @throws IOException when the directory or the manifest cannot be read, which says nothing of their content, or the
+     * directory cannot be synced
      */
     @Nullable
     public static VectorStoreFiles open(Path stores, Options options, long bootCounter) throws IOException
     {
-        CorruptVectorFileException damage = null;
+        ReadFile.checkNotInterrupted();
         for (long incarnation : incarnations(stores.resolve(options.nonce)))
         {
             StoreDirectory directory = directory(stores, options, incarnation);
             List<StoreDirectory.Listed> files = directory.list();
-            Manifest manifest = null;
-            try
-            {
-                manifest = newestManifest(directory, files);
-            }
-            catch (CorruptVectorFileException e)
-            {
-                logger.error("No manifest in {} can be read", directory.path, e);
-                damage = e;
-            }
-            if (manifest == null)
-                continue;
-            if (manifest.dimension != options.dimension)
-                throw new CorruptVectorFileException("The vectors of " + directory.path + " have the dimension "
-                                                     + manifest.dimension + ", and the index " + options.dimension);
+            long version = 0;
             long highestVersion = 0;
-            long highestFile = manifest.nextFile - 1;
+            long highestFile = 0;
             for (StoreDirectory.Listed file : files)
             {
-                if (file.kind == Kind.MANIFEST)
-                    highestVersion = Math.max(highestVersion, file.number);
-                else
+                if (file.kind != Kind.MANIFEST)
+                {
                     highestFile = Math.max(highestFile, file.number);
+                    continue;
+                }
+                highestVersion = Math.max(highestVersion, file.number);
+                if (!file.isTemporary)
+                    version = Math.max(version, file.number);
             }
-            VectorStoreFiles store = new VectorStoreFiles(directory, bootCounter, manifest, highestVersion + 1,
-                                                          highestFile + 1);
+            // without a manifest the creation of the incarnation was interrupted
+            if (version > 0)
+                return open(directory, files, version, highestVersion + 1, highestFile + 1, bootCounter);
+        }
+        return null;
+    }
+
+    private static VectorStoreFiles open(StoreDirectory directory, List<StoreDirectory.Listed> files, long version,
+                                         long nextVersion, long nextFile, long bootCounter) throws IOException
+    {
+        TwoCopies<Manifest> copies = Manifest.read(directory, version);
+        Manifest manifest = copies.value;
+        if (manifest.dimension != directory.dimension)
+            throw new CorruptVectorFileException("The vectors of " + directory.path + " have the dimension "
+                                                 + manifest.dimension + ", and the index " + directory.dimension);
+        boolean isTwice = copies.repair(directory);
+        // the process that wrote the version may have ended before this, and what it does not list goes now
+        VectorFiles.syncDirectory(directory.path);
+        VectorStoreFiles store = new VectorStoreFiles(directory, bootCounter, openFiles(directory, manifest), nextVersion,
+                                                      Math.max(nextFile, manifest.nextFile));
+        if (isTwice)
+        {
+            store.deleteUnlisted(files);
             try
             {
-                store.openFiles();
-            }
-            catch (IOException | RuntimeException | Error e)
-            {
-                store.close();
-                throw e;
-            }
-            try
-            {
-                store.deleteUnlisted(files);
                 store.deleteOtherIncarnations();
             }
             catch (IOException e)
             {
                 logger.warn("Cannot delete what is left over near {}; the next start of the store will", directory.path, e);
             }
-            return store;
         }
-        if (damage != null)
-            throw damage;
-        return null;
+        store.loadInMemory(store.current.segments());
+        return store;
     }
 
     /** @return the incarnations that have a directory, the highest first */
@@ -217,138 +235,86 @@ public final class VectorStoreFiles implements Closeable
         return incarnations;
     }
 
-    /**
-     * @return {@code null} when there is no manifest: the creation of the store was interrupted
-     * @throws CorruptVectorFileException when every one is damaged
-     */
-    @Nullable
-    private static Manifest newestManifest(StoreDirectory directory, List<StoreDirectory.Listed> files) throws IOException
+    private static FileSet openFiles(StoreDirectory directory, Manifest manifest) throws IOException
     {
-        List<Long> versions = new ArrayList<>();
-        for (StoreDirectory.Listed file : files)
+        Map<Long, Codebook> codebooks = new TreeMap<>();
+        Map<Long, VectorSegment> segments = new TreeMap<>();
+        Map<Long, VectorLog> logs = new TreeMap<>();
+        List<SharedFiles> opened = new ArrayList<>();
+        try
         {
-            if (file.kind == Kind.MANIFEST && !file.isTemporary)
-                versions.add(file.number);
+            for (Codebook.Entry entry : manifest.codebooks)
+                codebooks.put(entry.number, opened(Codebook.open(directory, entry, Listing.LISTED), opened));
+            for (SegmentEntry entry : manifest.segments)
+                segments.put(entry.number, opened(VectorSegment.open(directory, entry, codebooks.get(entry.codebook),
+                                                                     Listing.LISTED, null), opened));
+            for (VectorLog.Entry entry : manifest.logs)
+                logs.put(entry.number, opened(VectorLog.open(directory, entry, Listing.LISTED), opened));
+            return new FileSet(directory, manifest, segments.values(), logs.values(), codebooks.values());
         }
-        versions.sort(Comparator.reverseOrder());
-        CorruptVectorFileException damage = null;
-        for (long version : versions)
+        finally
         {
+            // the set has its own references
+            for (SharedFiles files : opened)
+                files.release();
+        }
+    }
+
+    private static <T extends SharedFiles> T opened(T files, List<SharedFiles> opened)
+    {
+        opened.add(files);
+        if (files.state() != FileState.READY)
+            logger.error("The files {} of a vector store are {}", files.paths(), files.state(), files.failure());
+        return files;
+    }
+
+    private void loadInMemory(Collection<VectorSegment> segments)
+    {
+        for (VectorSegment segment : segments)
+        {
+            if (!segment.tryAcquire())
+                continue;
             try
             {
-                Manifest manifest = Manifest.read(directory.file(Kind.MANIFEST, version), directory.id, version);
-                if (damage != null)
-                    logger.error("The newest manifest in {} cannot be read, and version {} takes its place",
-                                 directory.path, version, damage);
-                return manifest;
+                directory.cleaner.execute(() -> {
+                    try
+                    {
+                        segment.loadInMemory();
+                    }
+                    catch (RuntimeException e)
+                    {
+                        logger.warn("Cannot read segment {} of {} into memory", segment.number(), directory.path, e);
+                    }
+                    finally
+                    {
+                        segment.release();
+                    }
+                });
             }
-            catch (CorruptVectorFileException e)
+            catch (RejectedExecutionException e)
             {
-                if (damage == null)
-                    damage = e;
-                else
-                    damage.addSuppressed(e);
-            }
-        }
-        if (damage != null)
-            throw damage;
-        return null;
-    }
-
-    private void openFiles() throws IOException
-    {
-        Map<Long, Codebook> openCodebooks = new TreeMap<>();
-        for (Codebook.Entry entry : manifest.codebooks)
-        {
-            try
-            {
-                openCodebooks.put(entry.number, Codebook.open(directory.file(Kind.CODEBOOK, entry.number), directory.id,
-                                                              entry, directory.dimension));
-            }
-            catch (CorruptVectorFileException | NoSuchFileException e)
-            {
-                damaged(entry.number, e);
-            }
-        }
-        codebooks = openCodebooks;
-        // assigned as they are opened, for close() after a failure
-        Map<Long, VectorSegment> openSegments = new TreeMap<>();
-        segments = openSegments;
-        for (SegmentEntry entry : manifest.segments)
-        {
-            VectorSegment segment = VectorSegment.open(directory, entry, openCodebooks.get(entry.codebook));
-            segment.listed();
-            openSegments.put(entry.number, segment);
-            if (segment.state() != VectorSegment.State.READY)
-                damaged(entry.number, segment.failure());
-        }
-        Map<Long, VectorLog> openLogs = new TreeMap<>();
-        logs = openLogs;
-        for (VectorLog.Entry entry : manifest.logs)
-        {
-            try
-            {
-                VectorLog log = VectorLog.open(directory.file(Kind.LOG, entry.number), directory.id, entry,
-                                               directory.dimension);
-                log.listed();
-                openLogs.put(entry.number, log);
-            }
-            catch (CorruptVectorFileException | NoSuchFileException e)
-            {
-                damaged(entry.number, e);
+                segment.release();
             }
         }
     }
 
-    private void damaged(long number, IOException e)
+    private void deleteUnlisted(List<StoreDirectory.Listed> files)
     {
-        logger.error("File {} of the vector store {} cannot be used", number, directory.path, e);
-        damagedFiles.put(number, e);
-    }
-
-    private void deleteUnlisted(List<StoreDirectory.Listed> files) throws IOException
-    {
-        Set<Path> listed = new HashSet<>();
-        for (Codebook.Entry codebook : manifest.codebooks)
-            listed.add(directory.file(Kind.CODEBOOK, codebook.number));
-        for (VectorSegment segment : segments.values())
-            listed.addAll(segment.paths());
-        for (VectorLog.Entry log : manifest.logs)
-            listed.add(directory.file(Kind.LOG, log.number));
+        Set<Path> listed = new HashSet<>(directory.copies(Kind.MANIFEST, current.version()));
+        for (SharedFiles used : current.all())
+            listed.addAll(used.paths());
         for (StoreDirectory.Listed file : files)
         {
-            if (file.isTemporary || file.kind != Kind.MANIFEST && !listed.contains(file.path))
-                Files.delete(file.path);
+            if (!listed.contains(file.path))
+                SharedFiles.delete(file.path);
         }
-        deleteOldManifests(files);
-        VectorFiles.syncDirectory(directory.path);
-    }
-
-    /** Leaves the current manifest and the one before it. */
-    private void deleteOldManifests(List<StoreDirectory.Listed> files) throws IOException
-    {
-        long previous = 0;
-        for (StoreDirectory.Listed file : files)
-        {
-            if (isManifest(file) && file.number < manifest.version)
-                previous = Math.max(previous, file.number);
-        }
-        for (StoreDirectory.Listed file : files)
-        {
-            if (isManifest(file) && file.number != previous && file.number != manifest.version)
-                Files.delete(file.path);
-        }
-    }
-
-    private static boolean isManifest(StoreDirectory.Listed file)
-    {
-        return file.kind == Kind.MANIFEST && !file.isTemporary;
     }
 
     /** Deletes the directories of every other incarnation, which this one replaces. */
     public void deleteOtherIncarnations() throws IOException
     {
         Path index = directory.path.getParent();
+        IOException failure = null;
         for (long incarnation : incarnations(index))
         {
             if (incarnation == directory.id.incarnation)
@@ -357,11 +323,20 @@ public final class VectorStoreFiles implements Closeable
             try (DirectoryStream<Path> files = Files.newDirectoryStream(other))
             {
                 for (Path file : files)
-                    Files.delete(file);
+                    SharedFiles.delete(file);
+                Files.delete(other);
             }
-            Files.delete(other);
+            catch (IOException e)
+            {
+                if (failure == null)
+                    failure = e;
+                else
+                    failure.addSuppressed(e);
+            }
         }
         VectorFiles.syncDirectory(index);
+        if (failure != null)
+            throw failure;
     }
 
     public Path directory()
@@ -374,40 +349,37 @@ public final class VectorStoreFiles implements Closeable
         return directory.id.incarnation;
     }
 
-    /** @return the version of the manifest */
-    public synchronized long version()
+    /**
+     * @return the files of the store, in the state of one moment. The caller releases them
+     */
+    public FileSet acquire()
     {
-        return manifest.version;
+        while (true)
+        {
+            checkUsable();
+            FileSet files = current;
+            if (files.tryAcquire())
+                return files;
+        }
     }
 
-    /** @return the boot counter of the process that wrote the manifest */
-    public synchronized long bootCounter()
+    public interface FileSetAction
     {
-        return manifest.bootCounter;
+        void run(FileSet files) throws IOException;
     }
 
-    /** @return the segments of the manifest, in the order of their numbers, also those that are not ready */
-    public Collection<VectorSegment> segments()
+    /**
+     * Runs the action while every change waits, so that the manifest on the disk is that of the files: to copy or link
+     * the store. Logs can be written meanwhile.
+     *
+     * @throws IOException also when it is not known which manifest a restart would find
+     */
+    public synchronized void whileUnchanged(FileSetAction action) throws IOException
     {
-        return segments.values();
-    }
-
-    /** @return the logs of the manifest that can be read, in the order of their numbers */
-    public Collection<VectorLog> logs()
-    {
-        return logs.values();
-    }
-
-    /** @return the codebooks of the manifest that can be read, the newest last */
-    public Collection<Codebook> codebooks()
-    {
-        return codebooks.values();
-    }
-
-    /** @return the files that were damaged when the store was opened and that the manifest still has, by number */
-    public synchronized Map<Long, IOException> damagedFiles()
-    {
-        return Map.copyOf(damagedFiles);
+        checkUsable();
+        if (failure != null)
+            throw new IOException("The last change of " + directory.path + " failed half-way", failure);
+        action.run(current);
     }
 
     private synchronized long allocateFile()
@@ -431,23 +403,40 @@ public final class VectorStoreFiles implements Closeable
         return new SegmentWriter(directory, allocateFile(), vectors, graph);
     }
 
+    /**
+     * Encodes the vectors of a segment again, when its codes or their codebook are lost or a newer codebook is there. It
+     * reads all of them. The graph stays.
+     *
+     * @return the segment with the new codes: a {@link Change} removes the number of the segment and adds this one, which
+     * has the same number. Or it is released
+     * @throws CorruptVectorFileException when the vectors are damaged, which makes the given segment
+     * {@link FileState#LOST}
+     */
+    public VectorSegment newCodes(VectorSegment segment, Codebook codebook) throws IOException
+    {
+        ReadFile.checkNotInterrupted();
+        return SegmentWriter.withCodes(directory, segment, codebook, allocateFile());
+    }
+
     /** @return a new log, which takes vectors once a {@link Change} has added it */
     public VectorLog newLog(VectorLog.Kind kind) throws IOException
     {
-        long number = allocateFile();
-        return VectorLog.create(directory.file(Kind.LOG, number), directory.id, new VectorLog.Entry(number, kind),
-                                directory.dimension);
+        ReadFile.checkNotInterrupted();
+        return VectorLog.create(directory, new VectorLog.Entry(allocateFile(), kind));
     }
 
-    /** @return a new codebook, which a {@link Change} adds, before the first segment that uses it or with it */
-    public Codebook newCodebook(ProductQuantization quantization) throws IOException
+    /**
+     * @param training the number of the training, higher than those of the earlier ones, and the same in every store that
+     * gets the codebook
+     * @param trainedVectors how many vectors the index had then
+     * @return a new codebook, which a {@link Change} adds, before the first segment that uses it or with it
+     */
+    public Codebook newCodebook(ProductQuantization quantization, long training, long trainedVectors) throws IOException
     {
         if (quantization.getOriginalDimension() != directory.dimension)
             throw new IllegalArgumentException("The codebook is for the dimension " + quantization.getOriginalDimension());
-        long number = allocateFile();
-        Codebook codebook = Codebook.write(directory.file(Kind.CODEBOOK, number), directory.id, number, quantization);
-        VectorFiles.syncDirectory(directory.path);
-        return codebook;
+        ReadFile.checkNotInterrupted();
+        return Codebook.write(directory, allocateFile(), quantization, training, trainedVectors);
     }
 
     public Change change()
@@ -464,6 +453,7 @@ public final class VectorStoreFiles implements Closeable
         private final List<VectorLog> addedLogs = new ArrayList<>();
         private final List<Codebook> addedCodebooks = new ArrayList<>();
         private final Set<Long> removed = new HashSet<>();
+        private boolean isEverythingRemoved;
 
         private Change()
         {
@@ -497,33 +487,27 @@ public final class VectorStoreFiles implements Closeable
         /** Removes everything that the manifest has when the change is committed. */
         public Change removeAll()
         {
-            synchronized (VectorStoreFiles.this)
-            {
-                for (SegmentEntry segment : manifest.segments)
-                    removed.add(segment.number);
-                for (VectorLog.Entry log : manifest.logs)
-                    removed.add(log.number);
-                for (Codebook.Entry codebook : manifest.codebooks)
-                    removed.add(codebook.number);
-            }
+            isEverythingRemoved = true;
             return this;
         }
 
-        private void markListed()
+        private List<SharedFiles> added()
         {
-            for (VectorSegment segment : addedSegments)
-                segment.listed();
-            for (VectorLog log : addedLogs)
-                log.listed();
+            List<SharedFiles> added = new ArrayList<>(addedCodebooks);
+            added.addAll(addedSegments);
+            added.addAll(addedLogs);
+            return added;
         }
 
         /**
-         * Writes the manifest. Then the store takes over the caller's reference to each added segment and log, and
-         * releases its own to those removed.
+         * Writes the manifest, and puts the new {@link FileSet} in the place of the other. Then the caller's reference to
+         * what was added is gone: the store has its own. The logs that are removed take no record from the start of the
+         * method on, unless it fails before the change can be durable.
          *
-         * @throws IOException when the change is not made, and can be tried again; or, when it is not known whether a
-         * restart will find it, and no change can be made any more: see {@link VectorStoreFiles#failure}. The caller
-         * then releases what the change adds, and the next start keeps or deletes its files
+         * @throws IOException when the change is not made, and can be tried again. When {@link VectorStoreFiles#failure}
+         * gives the same exception it is not known whether a restart will find it. The files of both versions stay, and
+         * the logs that only one of them has take no record, until a later change succeeds. What this change adds can be
+         * added to that one; the caller releases what it does not add
          */
         public void commit() throws IOException
         {
@@ -531,150 +515,266 @@ public final class VectorStoreFiles implements Closeable
         }
     }
 
-    /** @return why the store takes no change any more, {@code null} when it does */
+    /**
+     * @return why it is not known which manifest a restart would find, {@code null} when it is. The next change that
+     * succeeds, also an empty one, ends this
+     */
     @Nullable
-    public synchronized IOException failure()
+    public synchronized Throwable failure()
     {
         return failure;
     }
 
-    private void commit(Change change) throws IOException
+    private static <T extends SharedFiles> void put(Map<Long, T> files, long number, T added)
     {
-        List<SharedFiles> retired = new ArrayList<>();
-        List<Long> retiredCodebooks = new ArrayList<>();
-        synchronized (this)
+        if (files.put(number, added) != null)
+            throw new IllegalArgumentException("Two files have the same number " + number);
+    }
+
+    /** @return the set after the change, with a reference for the store */
+    private FileSet changed(Change change)
+    {
+        for (SharedFiles files : change.added())
         {
-            checkUsable();
-            if (failure != null)
-                throw new IOException("The vector store " + directory.path + " takes no change after a failure", failure);
-
-            Set<Long> missing = new HashSet<>(change.removed);
-            List<SegmentEntry> segmentEntries = new ArrayList<>();
-            for (SegmentEntry segment : manifest.segments)
-            {
-                if (!missing.remove(segment.number))
-                    segmentEntries.add(segment);
-            }
-            for (VectorSegment segment : change.addedSegments)
-                segmentEntries.add(segment.entry);
-            List<VectorLog.Entry> logEntries = new ArrayList<>();
-            for (VectorLog.Entry log : manifest.logs)
-            {
-                if (!missing.remove(log.number))
-                    logEntries.add(log);
-            }
-            for (VectorLog log : change.addedLogs)
-                logEntries.add(log.entry);
-            List<Codebook.Entry> codebookEntries = new ArrayList<>();
-            for (Codebook.Entry codebook : manifest.codebooks)
-            {
-                if (!missing.remove(codebook.number))
-                    codebookEntries.add(codebook);
-                else
-                    retiredCodebooks.add(codebook.number);
-            }
-            for (Codebook codebook : change.addedCodebooks)
-                codebookEntries.add(codebook.entry);
-            if (!missing.isEmpty())
-                throw new IllegalArgumentException("The vector store " + directory.path + " has no files " + missing);
-
-            try
-            {
-                writeManifest(codebookEntries, segmentEntries, logEntries);
-            }
-            catch (IOException e)
-            {
-                if (failure != null)
-                    change.markListed();
-                throw e;
-            }
-            change.markListed();
-
-            Map<Long, VectorSegment> newSegments = new TreeMap<>(segments);
-            Map<Long, VectorLog> newLogs = new TreeMap<>(logs);
-            Map<Long, Codebook> newCodebooks = new TreeMap<>(codebooks);
-            for (long number : change.removed)
-            {
-                VectorSegment segment = newSegments.remove(number);
-                if (segment != null)
-                    retired.add(segment);
-                VectorLog log = newLogs.remove(number);
-                if (log != null)
-                    retired.add(log);
-                newCodebooks.remove(number);
-                damagedFiles.remove(number);
-            }
-            for (VectorSegment segment : change.addedSegments)
-                newSegments.put(segment.number(), segment);
-            for (VectorLog log : change.addedLogs)
-                newLogs.put(log.number(), log);
-            for (Codebook codebook : change.addedCodebooks)
-                newCodebooks.put(codebook.number(), codebook);
-            segments = newSegments;
-            logs = newLogs;
-            codebooks = newCodebooks;
+            if (files.directory != directory)
+                throw new IllegalArgumentException(files.paths() + " are not files of " + directory.path);
+            if (files.listing() != Listing.NEW && files.listing() != Listing.DOUBTFUL)
+                throw new IllegalArgumentException(files.paths() + " were added already");
         }
-        // the manifest is durable: what remains is only a matter of space, which the next start would give back too
-        for (SharedFiles files : retired)
-            files.retire();
+        Map<Long, Codebook> codebooks = new TreeMap<>();
+        Map<Long, VectorSegment> segments = new TreeMap<>();
+        Map<Long, VectorLog> logs = new TreeMap<>();
+        Set<Long> missing = new HashSet<>(change.removed);
+        for (Codebook codebook : current.codebooks())
+        {
+            if (!missing.remove(codebook.number()) && !change.isEverythingRemoved)
+                codebooks.put(codebook.number(), codebook);
+        }
+        for (VectorSegment segment : current.segments())
+        {
+            if (!missing.remove(segment.number()) && !change.isEverythingRemoved)
+                segments.put(segment.number(), segment);
+        }
+        for (VectorLog log : current.logs())
+        {
+            if (!missing.remove(log.number()) && !change.isEverythingRemoved)
+                logs.put(log.number(), log);
+        }
+        if (!missing.isEmpty())
+            throw new IllegalArgumentException("The vector store " + directory.path + " has no files " + missing);
+        for (Codebook codebook : change.addedCodebooks)
+            put(codebooks, codebook.number(), codebook);
+        for (VectorSegment segment : change.addedSegments)
+            put(segments, segment.number(), segment);
+        for (VectorLog log : change.addedLogs)
+            put(logs, log.number(), log);
+
+        // a version number is never used twice: a file that could not be synced is not written again
+        Manifest manifest = manifest(nextVersion++, codebooks.values(), segments.values(), logs.values());
+        return new FileSet(directory, manifest, segments.values(), logs.values(), codebooks.values());
+    }
+
+    private Manifest manifest(long version, Collection<Codebook> codebooks, Collection<VectorSegment> segments,
+                              Collection<VectorLog> logs)
+    {
+        List<Codebook.Entry> codebookEntries = new ArrayList<>();
+        for (Codebook codebook : codebooks)
+            codebookEntries.add(codebook.entry);
+        List<SegmentEntry> segmentEntries = new ArrayList<>();
+        for (VectorSegment segment : segments)
+            segmentEntries.add(segment.entry);
+        List<VectorLog.Entry> logEntries = new ArrayList<>();
+        for (VectorLog log : logs)
+            logEntries.add(log.entry);
+        Manifest manifest = new Manifest(version, bootCounter, directory.dimension, nextFile, codebookEntries, segmentEntries,
+                                         logEntries);
+        String contradiction = manifest.contradiction();
+        if (contradiction != null)
+            throw new IllegalArgumentException("The vector store " + directory.path + ": " + contradiction);
+        return manifest;
+    }
+
+    private synchronized void commit(Change change) throws IOException
+    {
+        checkUsable();
+        ReadFile.checkNotInterrupted();
+        FileSet old = current;
+        FileSet next = changed(change);
+        List<VectorLog> stopped = new ArrayList<>();
         try
         {
-            for (long codebook : retiredCodebooks)
-                Files.deleteIfExists(directory.file(Kind.CODEBOOK, codebook));
-            synchronized (this)
+            for (VectorLog log : old.logs())
             {
-                deleteOldManifests(directory.list());
+                if (log.listing() == Listing.LISTED && !next.logs().contains(log))
+                {
+                    log.setListing(Listing.DOUBTFUL);
+                    stopped.add(log);
+                }
             }
+            writeCopies(directory, next.manifest);
         }
-        catch (IOException e)
+        catch (IOException | RuntimeException | Error e)
         {
-            logger.warn("Cannot delete files of {} that are not used any more", directory.path, e);
+            // a restart finds what it found before
+            for (VectorLog log : stopped)
+                log.setListing(Listing.LISTED);
+            next.release();
+            throw e;
         }
+        try
+        {
+            publishCopies(directory, next.version());
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            failure = e;
+            versionsInDoubt.add(next.version());
+            for (SharedFiles files : change.added())
+            {
+                files.setListing(Listing.DOUBTFUL);
+                inDoubt.add(files);
+            }
+            next.release();
+            throw e;
+        }
+        current = next;
+        List<Path> unlisted = settle(old, next);
+        for (SharedFiles files : change.added())
+            files.release();
+        old.release();
+        // what remains is only a matter of space
+        directory.delete(unlisted);
     }
 
     /**
-     * Writes a new version, which becomes the current one. A version number is never used twice: a file that could not
-     * be synced is not written again.
+     * The new version is durable: nothing is in doubt any more.
+     *
+     * @return the files that only earlier versions have
      */
-    private synchronized void writeManifest(List<Codebook.Entry> codebookEntries, List<SegmentEntry> segmentEntries,
-                                            List<VectorLog.Entry> logEntries) throws IOException
+    private List<Path> settle(FileSet old, FileSet next)
     {
-        long version = nextVersion++;
-        Manifest next = new Manifest(version, bootCounter, directory.dimension, nextFile, codebookEntries, segmentEntries,
-                                     logEntries);
-        String contradiction = next.contradiction();
-        if (contradiction != null)
-            throw new IllegalArgumentException("The vector store " + directory.path + ": " + contradiction);
+        Set<SharedFiles> listed = Collections.newSetFromMap(new IdentityHashMap<>());
+        Set<Path> listedPaths = new HashSet<>();
+        for (SharedFiles files : next.all())
+        {
+            listed.add(files);
+            listedPaths.addAll(files.paths());
+            files.setListing(Listing.LISTED);
+        }
+        List<Path> unlisted = new ArrayList<>(directory.copies(Kind.MANIFEST, old.version()));
+        for (long version : versionsInDoubt)
+            unlisted.addAll(directory.copies(Kind.MANIFEST, version));
+        for (SharedFiles files : old.all())
+        {
+            if (!listed.contains(files))
+                files.setListing(Listing.REMOVED);
+            for (Path path : files.paths())
+            {
+                if (!listedPaths.contains(path))
+                    unlisted.add(path);
+            }
+        }
+        for (SharedFiles files : inDoubt)
+        {
+            if (!listed.contains(files))
+                files.notListed();
+        }
+        failure = null;
+        versionsInDoubt.clear();
+        inDoubt.clear();
+        return unlisted;
+    }
 
-        Path temporary = directory.temporaryManifest(version);
+    /** Writes and syncs both copies under temporary names. After a failure there is none. */
+    private static void writeCopies(StoreDirectory directory, Manifest manifest) throws IOException
+    {
+        List<Path> copies = directory.copies(Kind.MANIFEST, manifest.version);
         try
         {
-            next.write(temporary, directory.id);
+            for (Path copy : copies)
+                manifest.write(StoreDirectory.temporary(copy), directory.id);
         }
-        catch (IOException e)
+        catch (IOException | RuntimeException | Error e)
         {
-            try
-            {
-                Files.deleteIfExists(temporary);
-            }
-            catch (IOException suppressed)
-            {
-                e.addSuppressed(suppressed);
-            }
+            for (Path copy : copies)
+                SharedFiles.delete(StoreDirectory.temporary(copy));
             throw e;
         }
+    }
+
+    /** After a failure, a restart can find the version or not. */
+    private static void publishCopies(StoreDirectory directory, long version) throws IOException
+    {
+        List<Path> copies = directory.copies(Kind.MANIFEST, version);
         try
         {
-            Files.move(temporary, directory.file(Kind.MANIFEST, version), StandardCopyOption.ATOMIC_MOVE);
-            VectorFiles.syncDirectory(directory.path);
+            for (Path copy : copies)
+                Files.move(StoreDirectory.temporary(copy), copy, StandardCopyOption.ATOMIC_MOVE);
         }
-        catch (IOException e)
+        finally
         {
-            // a restart finds the old or the new manifest: the files of both have to stay
-            failure = e;
-            throw e;
+            // what was not renamed
+            for (Path copy : copies)
+                SharedFiles.delete(StoreDirectory.temporary(copy));
         }
-        manifest = next;
+        VectorFiles.syncDirectory(directory.path);
+    }
+
+    /**
+     * Opens again what could not be read, and puts a new {@link FileSet} in the place of the other. A log has to be
+     * replayed, from the start.
+     *
+     * @return whether everything can be read, or is known to be damaged
+     */
+    public synchronized boolean retryUnreadable() throws IOException
+    {
+        checkUsable();
+        ReadFile.checkNotInterrupted();
+        FileSet old = current;
+        boolean isAnyUnreadable = false;
+        for (SharedFiles files : old.all())
+            isAnyUnreadable |= files.state() == FileState.UNREADABLE;
+        if (!isAnyUnreadable)
+            return true;
+
+        List<SharedFiles> opened = new ArrayList<>();
+        List<VectorSegment> openedSegments = new ArrayList<>();
+        try
+        {
+            Map<Long, Codebook> codebooks = new TreeMap<>();
+            for (Codebook codebook : old.codebooks())
+                codebooks.put(codebook.number(), codebook.state() != FileState.UNREADABLE
+                                                 ? codebook
+                                                 : opened(Codebook.open(directory, codebook.entry, codebook.listing()), opened));
+            List<VectorSegment> segments = new ArrayList<>();
+            for (VectorSegment segment : old.segments())
+            {
+                if (segment.state() == FileState.UNREADABLE)
+                {
+                    segment = opened(VectorSegment.open(directory, segment.entry, codebooks.get(segment.entry.codebook),
+                                                        segment.listing(), null), opened);
+                    openedSegments.add(segment);
+                }
+                segments.add(segment);
+            }
+            List<VectorLog> logs = new ArrayList<>();
+            for (VectorLog log : old.logs())
+                logs.add(log.state() != FileState.UNREADABLE ? log : opened(VectorLog.open(directory, log.entry, log.listing()), opened));
+            current = new FileSet(directory, old.manifest, segments, logs, codebooks.values());
+        }
+        finally
+        {
+            for (SharedFiles files : opened)
+                files.release();
+        }
+        old.release();
+        loadInMemory(openedSegments);
+        for (SharedFiles files : opened)
+        {
+            if (files.state() == FileState.UNREADABLE)
+                return false;
+        }
+        return true;
     }
 
     /**
@@ -682,17 +782,11 @@ public final class VectorStoreFiles implements Closeable
      * as durable as the operating system makes them.
      */
     @Override
-    public void close()
+    public synchronized void close()
     {
-        synchronized (this)
-        {
-            if (isClosed)
-                return;
-            isClosed = true;
-        }
-        for (VectorSegment segment : segments.values())
-            segment.release();
-        for (VectorLog log : logs.values())
-            log.release();
+        if (isClosed)
+            return;
+        isClosed = true;
+        current.release();
     }
 }

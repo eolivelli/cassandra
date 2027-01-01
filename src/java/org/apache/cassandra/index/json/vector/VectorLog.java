@@ -20,9 +20,9 @@ import java.nio.ByteBuffer;
 import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.nio.file.StandardOpenOption;
-import java.util.Collections;
 import java.util.List;
 import java.util.zip.CRC32C;
+import javax.annotation.Nullable;
 
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
@@ -41,9 +41,12 @@ import org.apache.cassandra.utils.SyncUtil;
  *     CRC32C of the vector and the key
  * </pre>
  * All numbers are big endian. Both checksums begin with the checksum of the header of the file and the position of the
- * record, so that a record of another file or place is not taken for one of this file.
+ * record, so that a record of another file or place is not taken for one of this file. Bytes that are no record pass both
+ * checksums with a probability of 2^-64 at each position: behind a damaged record the next one is found in them.
  * <p>
- * A file is never written again after a failed write or sync, and nothing is appended before a manifest lists the file.
+ * Records are taken only while a restart is sure to find the file: from the change that adds it to the one that removes
+ * it. The latter stops them before it writes the manifest; whoever makes it takes care that what the log has then is in
+ * another file. A thread that is interrupted in {@link #append} or {@link #sync} makes them fail for good.
  */
 public final class VectorLog extends SharedFiles
 {
@@ -75,101 +78,156 @@ public final class VectorLog extends SharedFiles
         }
     }
 
-    /** Gets the records of a file that is opened again. */
+    /** A vector of the log, whose checksums were compared. */
+    public static final class Record
+    {
+        public final long id;
+        public final long token;
+        public final Bytes key;
+        public final VectorFloat<?> vector;
+
+        private Record(long id, long token, Bytes key, VectorFloat<?> vector)
+        {
+            this.id = id;
+            this.token = token;
+            this.key = key;
+            this.vector = vector;
+        }
+    }
+
     public interface Consumer
     {
         /**
-         * @param vector valid until the method returns
-         * @param position where {@link #newReader} finds the vector
+         * @param position that of {@link #read} and {@link Reader#vector}
          */
-        void accept(long id, long token, Bytes key, VectorFloat<?> vector, long position) throws IOException;
+        void accept(Record record, long position) throws IOException;
     }
 
-    /** What a replay found. */
-    public static final class Replay
+    /** What the log has, apart from the records that the consumer got. */
+    public static final class Scan
     {
         public final long records;
         /** Records before the last good one whose vector or key does not match its checksum: they are left out. */
         public final long damagedRecords;
-        /** The bytes after the last good record, which were cut. */
-        public final long cutBytes;
+        /**
+         * The bytes before the last good record that are in no good one: those of the damaged records, and those where
+         * even the beginning of a record is damaged, so that their number is not known. A crash can do this to records that
+         * were not synced.
+         */
+        public final long damagedBytes;
+        /** The bytes after the last good record. */
+        public final long tailBytes;
 
-        private Replay(long records, long damagedRecords, long cutBytes)
+        private Scan(long records, long damagedRecords, long damagedBytes, long tailBytes)
         {
             this.records = records;
             this.damagedRecords = damagedRecords;
-            this.cutBytes = cutBytes;
+            this.damagedBytes = damagedBytes;
+            this.tailBytes = tailBytes;
+        }
+    }
+
+    /** Reads vectors without a check, as a search does. For one thread, while the log is acquired. */
+    public static final class Reader
+    {
+        private final VectorReader reader;
+
+        private Reader(VectorReader reader)
+        {
+            this.reader = reader;
+        }
+
+        /** @return the vector, valid until the next call */
+        public VectorFloat<?> vector(long position) throws IOException
+        {
+            return reader.readAt(position);
         }
     }
 
     private static final int HEAD_CHECKED_BYTES = Short.BYTES + 2 * Long.BYTES;
     static final int HEAD_BYTES = HEAD_CHECKED_BYTES + Integer.BYTES;
+    private static final int SEARCH_BUFFER_BYTES = 1 << 20;
 
     final Entry entry;
     private final Path path;
     private final int dimension;
-    private final FileChannel file;
-    private final int seed;
+    /** Both are {@code null} when the file is not {@link FileState#READY}. */
+    @Nullable
+    private FileChannel writes;
+    @Nullable
+    private ReadFile reads;
+    private int seed;
     /** The records are written from it, one at a time. */
     private ByteBuffer buffer;
 
     private final Object syncLock = new Object();
     // written under this
-    private volatile long written;
+    private volatile long written = VectorFileHeader.BYTES;
     /** Whether {@link #written} is the end of the last good record. */
     private volatile boolean isReplayed;
-    private volatile IOException failure;
+    @Nullable
+    private IOException writeFailure;
     // written under syncLock
-    private volatile long synced;
+    private volatile long synced = VectorFileHeader.BYTES;
+    @Nullable
+    private volatile IOException syncFailure;
 
-    private VectorLog(Path path, Entry entry, int dimension, FileChannel file, int seed)
+    private VectorLog(StoreDirectory directory, Entry entry, Listing listing)
     {
-        this.path = path;
+        super(directory, listing);
         this.entry = entry;
-        this.dimension = dimension;
-        this.file = file;
-        this.seed = seed;
-        this.written = VectorFileHeader.BYTES;
-        this.synced = VectorFileHeader.BYTES;
+        this.path = directory.file(VectorFileHeader.Kind.LOG, entry.number);
+        this.dimension = directory.dimension;
+        directory.opened(paths());
     }
 
-    /** Creates the file, which a manifest has to list next. */
-    static VectorLog create(Path path, StoreId store, Entry entry, int dimension) throws IOException
+    /** Creates the file, which a manifest has to list next. After a failure there is none. */
+    static VectorLog create(StoreDirectory directory, Entry entry) throws IOException
     {
-        ByteBuffer header = VectorFileHeader.encode(VectorFileHeader.Kind.LOG, store, entry.number);
-        int seed = header.getInt(VectorFileHeader.CHECKSUM_OFFSET);
-        FileChannel file = FileChannel.open(path, StandardOpenOption.CREATE_NEW, StandardOpenOption.READ,
-                                            StandardOpenOption.WRITE);
+        VectorLog log = new VectorLog(directory, entry, Listing.NEW);
         try
         {
+            ByteBuffer header = VectorFileHeader.encode(VectorFileHeader.Kind.LOG, directory.id, entry.number);
+            log.seed = header.getInt(VectorFileHeader.CHECKSUM_OFFSET);
+            log.writes = FileChannel.open(log.path, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE);
             while (header.hasRemaining())
-                file.write(header);
-            SyncUtil.force(file, true);
-            VectorFiles.syncDirectory(path.getParent());
-            VectorLog log = new VectorLog(path, entry, dimension, file, seed);
+                log.writes.write(header);
+            SyncUtil.force(log.writes, true);
+            VectorFiles.syncDirectory(directory.path);
+            log.reads = new ReadFile(log.path);
             log.isReplayed = true;
             return log;
         }
         catch (IOException | RuntimeException | Error e)
         {
-            close(file);
+            log.release();
             throw e;
         }
     }
 
-    /** Opens a file that a manifest lists. It has to be replayed before anything else. */
-    static VectorLog open(Path path, StoreId store, Entry entry, int dimension) throws IOException
+    /**
+     * Opens a file that a manifest lists, in the state in which it is. It has to be replayed before it is written.
+     */
+    static VectorLog open(StoreDirectory directory, Entry entry, Listing listing) throws UnsupportedVectorStoreException
     {
-        FileChannel file = FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE);
+        VectorLog log = new VectorLog(directory, entry, listing);
         try
         {
-            int seed = VectorFileHeader.check(file, path, VectorFileHeader.Kind.LOG, store, entry.number);
-            return new VectorLog(path, entry, dimension, file, seed);
+            log.reads = new ReadFile(log.path);
+            log.seed = VectorFileHeader.check(log.reads, VectorFileHeader.Kind.LOG, directory.id, entry.number);
+            log.writes = FileChannel.open(log.path, StandardOpenOption.WRITE);
+            return log;
         }
-        catch (IOException | RuntimeException | Error e)
+        catch (UnsupportedVectorStoreException | RuntimeException | Error e)
         {
-            close(file);
+            log.release();
             throw e;
+        }
+        catch (IOException e)
+        {
+            log.closeFiles();
+            log.fail(FileState.of(e), e);
+            return log;
         }
     }
 
@@ -183,31 +241,61 @@ public final class VectorLog extends SharedFiles
         return entry.kind;
     }
 
-    /** @return the bytes of the file */
+    public Path path()
+    {
+        return path;
+    }
+
+    /** @return the bytes up to the end of the last record */
     public long length()
     {
         return written;
     }
 
-    private void checkWritable() throws IOException
+    /** @return the bytes that a crash leaves */
+    public long syncedLength()
     {
-        if (failure != null)
-            throw new IOException(path + " is not written any more after a failure", failure);
-        if (!isListed() || !isReplayed)
-            throw new IllegalStateException(path + " is not in the manifest, or was not replayed");
+        return synced;
+    }
+
+    private void checkOpen()
+    {
+        if (reads == null || writes == null)
+            throw new IllegalStateException(path + " is " + (failure() == null ? "closed" : state()));
+    }
+
+    private void checkListed() throws IOException
+    {
+        checkOpen();
+        ReadFile.checkNotInterrupted();
+        switch (listing())
+        {
+            case LISTED:
+                break;
+            case NEW:
+                throw new IllegalStateException(path + " is not in the manifest yet");
+            default:
+                throw new LogNotWritableException(path + " takes no record any more: a restart may not find it", null);
+        }
+        if (!isReplayed)
+            throw new IllegalStateException(path + " was not replayed");
     }
 
     /**
      * Appends a vector, which is durable after the next {@link #sync}.
      *
-     * @return the position where {@link #newReader} finds it
+     * @return the position of the record, for {@link #read} and {@link Reader#vector}
+     * @throws LogNotWritableException when the vector has to go into another log
      */
     public synchronized long append(long id, long token, Bytes key, VectorFloat<?> vector) throws IOException
     {
-        checkWritable();
         if (vector.length() != dimension || key.length() > SegmentKeys.MAX_KEY_BYTES)
             throw new IllegalArgumentException("A vector of dimension " + vector.length() + " with a key of " + key.length()
                                                + " bytes cannot be in a log of dimension " + dimension);
+        checkListed();
+        IOException failure = writeFailure != null ? writeFailure : syncFailure;
+        if (failure != null)
+            throw new LogNotWritableException(path + " is not written any more after a failure", failure);
         int bytes = recordBytes(key.length());
         if (buffer == null || buffer.capacity() < bytes)
             buffer = ByteBuffer.allocate(bytes);
@@ -224,11 +312,11 @@ public final class VectorLog extends SharedFiles
         {
             long to = position;
             while (buffer.hasRemaining())
-                to += file.write(buffer, to);
+                to += writes.write(buffer, to);
         }
         catch (IOException e)
         {
-            failure = e;
+            writeFailure = e;
             throw e;
         }
         written = position + bytes;
@@ -236,10 +324,14 @@ public final class VectorLog extends SharedFiles
     }
 
     /**
-     * Makes every record appended before the call durable. Callers that come at the same time share a sync.
+     * Makes every record appended before the call durable, also after a failed write of a later one. Callers that come at
+     * the same time share a sync.
+     *
+     * @throws LogNotWritableException when a change removes the log, or a restart may not find it
      */
     public void sync() throws IOException
     {
+        checkListed();
         long wanted = written;
         if (synced >= wanted)
             return;
@@ -247,31 +339,55 @@ public final class VectorLog extends SharedFiles
         {
             if (synced >= wanted)
                 return;
-            if (failure != null)
-                throw new IOException("The last records of " + path + " are not durable after a failure", failure);
+            if (syncFailure != null)
+                throw new IOException("The last records of " + path + " are not durable after a failure", syncFailure);
             long upTo = written;
             try
             {
-                SyncUtil.force(file, true);
+                SyncUtil.force(writes, true);
             }
             catch (IOException e)
             {
-                failure = e;
+                syncFailure = e;
                 throw e;
             }
             synced = upTo;
         }
     }
 
-    /** @return a reader of the vectors, by their positions, while the log is acquired */
-    public VectorReader newReader()
+    public Reader newReader()
     {
-        return new VectorReader(file, dimension);
+        checkOpen();
+        return new Reader(new VectorReader(reads, dimension));
+    }
+
+    /**
+     * @param position that which {@link #append} returned, or a consumer got
+     * @throws CorruptVectorFileException when the record does not match its checksums
+     */
+    public Record read(long position) throws IOException
+    {
+        checkOpen();
+        long start = position - HEAD_BYTES;
+        long end = written;
+        if (start < VectorFileHeader.BYTES || end - start < recordBytes(0))
+            throw new IllegalArgumentException(path + " has no record at " + position);
+        ByteBuffer head = readAt(start, HEAD_BYTES);
+        Record record = isHead(head.array(), 0, start) ? readRecord(head, start, end) : null;
+        if (record == null)
+            throw new CorruptVectorFileException("The record at " + position + " of " + path
+                                                 + " does not match its checksums");
+        return record;
     }
 
     private int recordBytes(int keyBytes)
     {
         return HEAD_BYTES + dimension * Float.BYTES + keyBytes + Integer.BYTES;
+    }
+
+    private static int keyBytes(ByteBuffer head)
+    {
+        return head.getShort(0) & 0xFFFF;
     }
 
     private int checksum(long position, byte[] bytes, int offset, int length)
@@ -284,80 +400,166 @@ public final class VectorLog extends SharedFiles
         return (int) crc.getValue();
     }
 
-    /**
-     * Gives every intact record to the consumer, and cuts what comes after the last one: a write that a crash
-     * interrupted. A record whose head is intact is passed over when its rest is not. Then the log can be written again.
-     */
-    public synchronized Replay replay(Consumer consumer) throws IOException
+    private ByteBuffer readAt(long position, int length) throws IOException
     {
-        if (isReplayed || failure != null)
-            throw new IllegalStateException(path + " is in use, or has failed");
-        long length = file.size();
-        ByteBuffer head = ByteBuffer.allocate(HEAD_BYTES);
-        VectorReader reader = new VectorReader(file, dimension);
-        long position = VectorFileHeader.BYTES;
-        long end = position;
-        long records = 0;
-        long damaged = 0;
-        long damagedBeforeEnd = 0;
-        while (length - position >= HEAD_BYTES)
-        {
-            head.clear();
-            VectorFiles.readFully(file, head, position);
-            if (head.getInt(HEAD_CHECKED_BYTES) != checksum(position, head.array(), 0, HEAD_CHECKED_BYTES))
-                break;
-            int keyBytes = head.getShort(0) & 0xFFFF;
-            int bytes = recordBytes(keyBytes);
-            if (bytes > length - position)
-                break;
-            ByteBuffer body = ByteBuffer.allocate(bytes - HEAD_BYTES);
-            VectorFiles.readFully(file, body, position + HEAD_BYTES);
-            int checked = body.capacity() - Integer.BYTES;
-            if (body.getInt(checked) == checksum(position, body.array(), 0, checked))
-            {
-                byte[] key = new byte[keyBytes];
-                body.position(checked - keyBytes);
-                body.get(key);
-                long vector = position + HEAD_BYTES;
-                consumer.accept(head.getLong(Short.BYTES), head.getLong(Short.BYTES + Long.BYTES), Bytes.wrap(key),
-                                reader.decode(body), vector);
-                records++;
-                end = position + bytes;
-                damagedBeforeEnd = damaged;
-            }
-            else
-            {
-                damaged++;
-            }
-            position += bytes;
-        }
+        ByteBuffer bytes = ByteBuffer.allocate(length);
         try
         {
-            if (end < length)
-                file.truncate(end);
-            // the process that wrote the records may have ended before their sync
-            SyncUtil.force(file, true);
+            reads.readFully(bytes, position);
         }
         catch (IOException e)
         {
-            failure = e;
+            if (!isReplayed)
+                fail(FileState.UNREADABLE, e);
             throw e;
         }
+        bytes.flip();
+        return bytes;
+    }
+
+    private boolean isHead(byte[] bytes, int offset, long position)
+    {
+        return ByteBuffer.wrap(bytes).getInt(offset + HEAD_CHECKED_BYTES)
+               == checksum(position, bytes, offset, HEAD_CHECKED_BYTES);
+    }
+
+    /** @return the record with the intact head, {@code null} when its rest is not, or ends behind the end */
+    @Nullable
+    private Record readRecord(ByteBuffer head, long position, long end) throws IOException
+    {
+        int keyBytes = keyBytes(head);
+        if (recordBytes(keyBytes) > end - position)
+            return null;
+        ByteBuffer body = readAt(position + HEAD_BYTES, recordBytes(keyBytes) - HEAD_BYTES);
+        int checked = body.capacity() - Integer.BYTES;
+        if (body.getInt(checked) != checksum(position, body.array(), 0, checked))
+            return null;
+        byte[] key = new byte[keyBytes];
+        body.position(checked - keyBytes);
+        body.get(key);
+        return new Record(head.getLong(Short.BYTES), head.getLong(Short.BYTES + Long.BYTES), Bytes.wrap(key),
+                          new VectorReader(reads, dimension).decode(body));
+    }
+
+    /** @return the position of the next intact record, -1 when there is none */
+    private long findRecord(long position, long end) throws IOException
+    {
+        while (end - position >= recordBytes(0))
+        {
+            ByteBuffer bytes = readAt(position, (int) Math.min(SEARCH_BUFFER_BYTES, end - position));
+            int last = bytes.capacity() - HEAD_BYTES;
+            for (int i = 0; i <= last; i++)
+            {
+                if (isHead(bytes.array(), i, position + i)
+                    && readRecord(ByteBuffer.wrap(bytes.array(), i, HEAD_BYTES).slice(), position + i, end) != null)
+                    return position + i;
+            }
+            position += last + 1;
+        }
+        return -1;
+    }
+
+    /**
+     * Gives the intact records up to a length to the consumer, and changes nothing. Others can append meanwhile.
+     *
+     * @param end a {@link #length} that the log had
+     */
+    public Scan scan(long end, Consumer consumer) throws IOException
+    {
+        checkOpen();
+        if (!isReplayed || end < VectorFileHeader.BYTES || end > written)
+            throw new IllegalArgumentException(path + " has " + written + " bytes of records, or was not replayed: " + end);
+        return scanTo(end, consumer);
+    }
+
+    private Scan scanTo(long end, Consumer consumer) throws IOException
+    {
+        long position = VectorFileHeader.BYTES;
+        long records = 0;
+        long goodEnd = position;
+        long damaged = 0;
+        long damagedBytes = 0;
+        long damagedBeforeEnd = 0;
+        long damagedBytesBeforeEnd = 0;
+        while (end - position >= recordBytes(0))
+        {
+            ByteBuffer head = readAt(position, HEAD_BYTES);
+            if (!isHead(head.array(), 0, position))
+            {
+                long next = findRecord(position + recordBytes(0), end);
+                if (next < 0)
+                    break;
+                damagedBytes += next - position;
+                position = next;
+                continue;
+            }
+            int bytes = recordBytes(keyBytes(head));
+            if (bytes > end - position)
+                break;
+            Record record = readRecord(head, position, end);
+            if (record == null)
+            {
+                damaged++;
+                damagedBytes += bytes;
+            }
+            else
+            {
+                consumer.accept(record, position + HEAD_BYTES);
+                records++;
+                goodEnd = position + bytes;
+                damagedBeforeEnd = damaged;
+                damagedBytesBeforeEnd = damagedBytes;
+            }
+            position += bytes;
+        }
+        return new Scan(records, damagedBeforeEnd, damagedBytesBeforeEnd, end - goodEnd);
+    }
+
+    /**
+     * Gives the intact records to the consumer, and cuts what comes after the last one: a write that a crash interrupted.
+     * Then the log can be written again. When the file cannot be read the state is {@link FileState#UNREADABLE}, and the
+     * replay starts again after {@link VectorStoreFiles#retryUnreadable}. When the file cannot be synced the consumer has
+     * every record, and the log takes no more.
+     */
+    public synchronized Scan replay(Consumer consumer) throws IOException
+    {
+        checkOpen();
+        ReadFile.checkNotInterrupted();
+        if (isReplayed || state() != FileState.READY)
+            throw new IllegalStateException(path + " is in use, or is " + state());
+        long length = reads.size();
+        Scan scan = scanTo(length, consumer);
+        long end = length - scan.tailBytes;
         written = end;
-        synced = end;
         isReplayed = true;
-        return new Replay(records, damagedBeforeEnd, length - end);
+        try
+        {
+            if (scan.tailBytes > 0)
+                writes.truncate(end);
+            // the process that wrote the records may have ended before their sync
+            SyncUtil.force(writes, true);
+        }
+        catch (IOException e)
+        {
+            syncFailure = e;
+            throw e;
+        }
+        synced = end;
+        return scan;
     }
 
     @Override
     List<Path> paths()
     {
-        return Collections.singletonList(path);
+        return List.of(path);
     }
 
     @Override
     void closeFiles()
     {
-        close(file);
+        close(writes);
+        writes = null;
+        close(reads);
+        reads = null;
     }
 }

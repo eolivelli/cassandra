@@ -73,6 +73,8 @@ final class SegmentEntry
     final FileSum ids;
     final FileSum tokens;
     final FileSum keys;
+    /** That of the code file: another than {@link #number} when the codes were made again. */
+    final long codesNumber;
     @Nullable
     final FileSum codes;
     @Nullable
@@ -80,8 +82,8 @@ final class SegmentEntry
 
     SegmentEntry(long number, int vectors, int nodes, boolean areUnitLength, CodePlacement codePlacement, long codebook,
                  FileSum graph, int graphHeaderChecksum, long fullVectorsOffset, int fullVectorsChecksum,
-                 RecordLayout layout, FileSum ids, FileSum tokens, FileSum keys, @Nullable FileSum codes,
-                 @Nullable FileSum sharedNodes)
+                 RecordLayout layout, FileSum ids, FileSum tokens, FileSum keys, long codesNumber,
+                 @Nullable FileSum codes, @Nullable FileSum sharedNodes)
     {
         this.number = number;
         this.vectors = vectors;
@@ -97,8 +99,17 @@ final class SegmentEntry
         this.ids = ids;
         this.tokens = tokens;
         this.keys = keys;
+        this.codesNumber = codesNumber;
         this.codes = codes;
         this.sharedNodes = sharedNodes;
+    }
+
+    /** @return the entry of the same segment with other codes, in a file of their own */
+    SegmentEntry withCodes(long codebook, long codesNumber, FileSum codes)
+    {
+        return new SegmentEntry(number, vectors, nodes, areUnitLength, CodePlacement.FILE, codebook, graph,
+                                graphHeaderChecksum, fullVectorsOffset, fullVectorsChecksum, layout, ids, tokens, keys,
+                                codesNumber, codes, sharedNodes);
     }
 
     long fullVectorsLength(int dimension)
@@ -125,6 +136,7 @@ final class SegmentEntry
         write(out, ids);
         write(out, tokens);
         write(out, keys);
+        out.writeLong(codesNumber);
         out.writeBoolean(codes != null);
         if (codes != null)
             write(out, codes);
@@ -148,7 +160,7 @@ final class SegmentEntry
         RecordLayout layout = new RecordLayout(in.readLong(), in.readInt(), in.readInt(), in.readInt(), vectors);
         SegmentEntry entry = new SegmentEntry(number, vectors, nodes, areUnitLength, placement, codebook, graph,
                                               graphHeaderChecksum, fullVectorsOffset, fullVectorsChecksum, layout,
-                                              readSum(in), readSum(in), readSum(in),
+                                              readSum(in), readSum(in), readSum(in), in.readLong(),
                                               in.readBoolean() ? readSum(in) : null,
                                               in.readBoolean() ? readSum(in) : null);
         entry.check(dimension);
@@ -165,6 +177,7 @@ final class SegmentEntry
             || fullVectorsLength(dimension) > graph.length - fullVectorsOffset
             || (codebook == NO_CODEBOOK) != (codePlacement == CodePlacement.NONE)
             || (codes != null) != (codePlacement == CodePlacement.FILE)
+            || codes == null && codesNumber != number
             || (sharedNodes != null) != (nodes < vectors))
             throw new CorruptVectorFileException("The entry of segment " + number + " contradicts itself");
     }

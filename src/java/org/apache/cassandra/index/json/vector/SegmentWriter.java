@@ -17,12 +17,15 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.io.UncheckedIOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.Files;
+import java.nio.ByteBuffer;
 import java.nio.file.Path;
+import java.util.Arrays;
 import java.util.BitSet;
 import java.util.EnumMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.function.IntFunction;
 import javax.annotation.Nullable;
 
@@ -74,6 +77,7 @@ public final class SegmentWriter
     private IntFunction<ByteSequence<?>> codes;
 
     private boolean areUnitLength = true;
+    private boolean isUsed;
 
     SegmentWriter(StoreDirectory directory, long number, VectorSource vectors, ImmutableGraphIndex graph)
     {
@@ -138,46 +142,128 @@ public final class SegmentWriter
 
     /**
      * Writes and syncs the files, reads them back to check them, and opens the segment. No manifest lists it yet: it is
-     * to be added to a {@link VectorStoreFiles.Change}, or discarded. After a failure no file is left.
+     * to be added to a {@link VectorStoreFiles.Change}, or released. After a failure no file is left. It can be called
+     * once.
+     *
+     * @throws CorruptVectorFileException when the source is damaged
      */
     public VectorSegment write() throws IOException
     {
+        if (isUsed)
+            throw new IllegalStateException("Segment " + number + " of " + directory.path + " was written already");
+        isUsed = true;
+        ReadFile.checkNotInterrupted();
         sharedNodes.finish();
         check();
+        SegmentEntry entry;
         try
         {
-            SegmentEntry entry = writeFiles();
+            entry = writeFiles();
+            vectors.finish();
             VectorFiles.syncDirectory(directory.path);
-            VectorSegment segment = VectorSegment.open(directory, entry, codebook);
-            if (segment.state() != VectorSegment.State.READY || segment.verify() != VectorSegment.State.READY)
-            {
-                IOException failure = segment.failure();
-                segment.release();
-                throw new IOException("Segment " + number + " of " + directory.path + " is not what was written", failure);
-            }
-            return segment;
         }
         catch (IOException | RuntimeException | Error e)
         {
-            deleteFiles(e);
+            for (Kind kind : Kind.OF_SEGMENT)
+                SharedFiles.delete(directory.file(kind, number));
             // jvector's suppliers cannot throw the exceptions of the source
             if (e instanceof UncheckedIOException)
                 throw ((UncheckedIOException) e).getCause();
             throw e;
         }
+        return openWritten(directory, entry, codebook, null, this::checkRuns);
     }
 
-    private void deleteFiles(Throwable failure)
+    private interface Check
     {
-        for (Kind kind : Kind.values())
+        void check(VectorSegment segment) throws IOException;
+    }
+
+    private static VectorSegment openWritten(StoreDirectory directory, SegmentEntry entry, @Nullable Codebook codebook,
+                                             @Nullable List<Path> ownPaths, Check check) throws IOException
+    {
+        VectorSegment segment = VectorSegment.open(directory, entry, codebook, SharedFiles.Listing.NEW, ownPaths);
+        try
         {
-            try
+            if (segment.verify() != FileState.READY)
+                throw new IOException("Segment " + entry.number + " of " + directory.path + " is not what was written",
+                                      segment.failure());
+            check.check(segment);
+            segment.loadInMemory();
+            return segment;
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            segment.release();
+            throw e;
+        }
+    }
+
+    /**
+     * Encodes the vectors of a segment with a codebook, into a new file. Everything else stays that of the segment.
+     *
+     * @param codesNumber that of the new file
+     * @return the segment with the new codes, which replaces the other one in a change
+     */
+    static VectorSegment withCodes(StoreDirectory directory, VectorSegment segment, Codebook codebook, long codesNumber)
+    throws IOException
+    {
+        Set<VectorSegment.Part> damaged = new HashSet<>(segment.damagedParts());
+        damaged.remove(VectorSegment.Part.CODES);
+        if (segment.entry.codePlacement == CodePlacement.RECORDS || !damaged.isEmpty())
+            throw new IllegalArgumentException("Segment " + segment.number() + " of " + directory.path
+                                               + " cannot get new codes: they are in the records, or its graph is damaged");
+        VectorSource vectors = segment.newSource();
+        Path path = directory.file(Kind.CODES, codesNumber);
+        FileSum codes;
+        try (VectorFileWriter out = new VectorFileWriter(path, Kind.CODES, directory.id, codesNumber))
+        {
+            for (int i = 0; i < vectors.size(); i++)
+                TYPES.writeByteSequence(out, codebook.quantization().encode(vectors.vector(i)));
+            vectors.finish();
+            codes = out.finish();
+            VectorFiles.syncDirectory(directory.path);
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            SharedFiles.delete(path);
+            throw e;
+        }
+        return openWritten(directory, segment.entry.withCodes(codebook.number(), codesNumber, codes), codebook,
+                           List.of(path), written -> {});
+    }
+
+    /**
+     * A search takes a run for one vector, and its order for that of token then key.
+     */
+    private void checkRuns(VectorSegment segment) throws IOException
+    {
+        SharedNodes shared = segment.sharedNodes();
+        if (shared == null)
+            return;
+        FullVectors written = segment.fullVectors();
+        for (int list = 0; list < shared.lists(); list++)
+        {
+            ByteBuffer first = null;
+            for (int entry = shared.start(list); entry < shared.end(list); entry++)
             {
-                Files.deleteIfExists(directory.file(kind, number));
-            }
-            catch (IOException e)
-            {
-                failure.addSuppressed(e);
+                int ordinal = shared.ordinal(entry);
+                written.read(ordinal);
+                if (shared.startsRun(entry))
+                {
+                    first = ByteBuffer.allocate(written.bytes().remaining()).put(written.bytes());
+                    first.flip();
+                    continue;
+                }
+                int previous = shared.ordinal(entry - 1);
+                if (!first.equals(written.bytes()))
+                    throw new IllegalArgumentException("Vector " + ordinal + " is in a run and has other bytes");
+                int order = Long.compare(segment.tokens().get(previous), segment.tokens().get(ordinal));
+                if (order == 0)
+                    order = Arrays.compareUnsigned(segment.keys().get(previous).array(), segment.keys().get(ordinal).array());
+                if (order > 0)
+                    throw new IllegalArgumentException("Vector " + ordinal + " comes before vector " + previous
+                                                       + " in the order of their tokens and keys");
             }
         }
     }
@@ -247,15 +333,15 @@ public final class SegmentWriter
 
         FullVectorsFeature full = new FullVectorsFeature();
         FileSum graphFile = write(Kind.GRAPH, out -> writeGraph(out, full));
-        Path path = directory.file(Kind.GRAPH, number);
-        try (FileChannel file = directory.open(Kind.GRAPH, number);
-             OnDiskGraphIndex written = VectorSegment.loadGraph(file, path, directory.similarity))
+        try (ReadFile file = directory.open(Kind.GRAPH, number);
+             OnDiskGraphIndex written = VectorSegment.loadGraph(file, directory.similarity))
         {
             RecordLayout layout = RecordLayout.of(written);
             int header = VectorSegment.headerChecksum(file, layout, full.getOffset(), full.length());
             return new SegmentEntry(number, size, graph.size(0), areUnitLength, placement,
                                     codebook == null ? SegmentEntry.NO_CODEBOOK : codebook.number(), graphFile, header,
-                                    full.getOffset(), full.checksum, layout, ids, tokens, keys, codeFile, sharedFile);
+                                    full.getOffset(), full.checksum, layout, ids, tokens, keys, number, codeFile,
+                                    sharedFile);
         }
     }
 

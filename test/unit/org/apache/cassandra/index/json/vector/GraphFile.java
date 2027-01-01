@@ -62,14 +62,14 @@ final class GraphFile implements AutoCloseable
     static final int PAGE_BYTES = 4096;
 
     final OnDiskGraphIndex graph;
-    final FileChannel channel;
-    private final FileChannel records;
+    final ReadFile file;
+    /** {@code null} when the page cache is used. */
+    private final FileChannel uncached;
     final RecordLayout layout;
     /** What a manifest records of the full vectors. */
     final long vectorsOffset;
     final long vectorsLength;
     private final ReaderSupplier supplier;
-    private final boolean isWithoutCache;
 
     GraphFile(Path path) throws IOException
     {
@@ -83,9 +83,8 @@ final class GraphFile implements AutoCloseable
     {
         supplier = ReaderSupplierFactory.open(path);
         graph = OnDiskGraphIndex.load(supplier);
-        channel = FileChannel.open(path, StandardOpenOption.READ);
-        records = withoutCache ? FileChannel.open(path, StandardOpenOption.READ, ExtendedOpenOption.DIRECT) : channel;
-        isWithoutCache = withoutCache;
+        file = new ReadFile(path);
+        uncached = withoutCache ? FileChannel.open(path, StandardOpenOption.READ, ExtendedOpenOption.DIRECT) : null;
         layout = RecordLayout.of(graph);
         vectorsOffset = ((SeparatedVectors) graph.getFeatures().get(FeatureId.SEPARATED_VECTORS)).getOffset();
         vectorsLength = graph.getIdUpperBound() * (long) graph.getDimension() * Float.BYTES;
@@ -145,30 +144,31 @@ final class GraphFile implements AutoCloseable
 
     FullVectors fullVectors() throws IOException
     {
-        return new FullVectors(channel, vectorsOffset, vectorsLength, graph.getDimension());
+        return new FullVectors(file, vectorsOffset, vectorsLength, graph.getDimension());
     }
 
     /**
      * Reads whole pages of a file that is open for direct reads.
      */
-    private static final class DirectReader extends RecordReader
+    private final class DirectReader extends RecordReader
     {
         private final ByteBuffer pages;
 
-        DirectReader(FileChannel file, RecordLayout layout, int kept)
+        DirectReader(int kept)
         {
-            super(file, layout, kept);
+            super(file, layout, graph.getDegree(0), kept);
             // a record can begin at the end of a page
             pages = ByteBuffer.allocateDirect((layout.recordBytes / PAGE_BYTES + 3) * PAGE_BYTES).alignedSlice(PAGE_BYTES);
         }
 
         @Override
-        void read(FileChannel file, ByteBuffer record, long position) throws IOException
+        void read(ReadFile unused, ByteBuffer record, long position) throws IOException
         {
             int inPage = (int) (position % PAGE_BYTES);
             int end = inPage + record.remaining();
             pages.clear().limit((end + PAGE_BYTES - 1) / PAGE_BYTES * PAGE_BYTES);
-            VectorFiles.readFully(file, pages, position - inPage);
+            // the last page can end before its size
+            while (pages.position() < end && uncached.read(pages, position - inPage + pages.position()) >= 0) ;
             pages.position(inPage).limit(end);
             record.put(pages);
         }
@@ -197,7 +197,7 @@ final class GraphFile implements AutoCloseable
         Searcher(int beam, LongSupplier clock, GraphSearcher pooled)
         {
             int kept = beam + beam / 4;
-            reader = isWithoutCache ? new DirectReader(records, layout, kept) : new RecordReader(records, layout, kept);
+            reader = uncached == null ? new RecordReader(file, layout, graph.getDegree(0), kept) : new DirectReader(kept);
             graphView = graph.new View(reader);
             view = new BoundedView(graphView, clock);
             searcher = pooled == null ? new ViewSearcher(view) : pooled;
@@ -250,8 +250,9 @@ final class GraphFile implements AutoCloseable
     @Override
     public void close() throws IOException
     {
-        records.close();
-        channel.close();
+        if (uncached != null)
+            uncached.close();
+        file.close();
         graph.close();
         supplier.close();
     }

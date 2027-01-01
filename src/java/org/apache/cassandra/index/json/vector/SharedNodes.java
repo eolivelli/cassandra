@@ -16,9 +16,9 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
 import java.nio.file.Path;
 import java.util.BitSet;
+import java.util.Objects;
 
 /**
  * The vectors of a segment that share a graph node. All numbers are big endian and have four bytes:
@@ -31,7 +31,7 @@ import java.util.BitSet;
  * E - L numbers: the list of each of them
  * </pre>
  * They take 12 bytes for each vector without a node, and 12 for each list. A run is a part of a list whose vectors have
- * the same bytes, in the order of token then key bytes.
+ * the same bytes, in the order of token then key bytes. The order of the runs of a list has no meaning.
  */
 public final class SharedNodes
 {
@@ -84,9 +84,10 @@ public final class SharedNodes
     }
 
     /** The checksum of the file must have been checked. */
-    static SharedNodes open(FileChannel channel, Path path) throws IOException
+    static SharedNodes open(ReadFile source) throws IOException
     {
-        MappedFile file = new MappedFile(channel);
+        Path path = source.path();
+        MappedFile file = new MappedFile(source);
         try
         {
             if (file.length() < NODES_START)
@@ -125,31 +126,31 @@ public final class SharedNodes
     /** @return the ordinal of the vector that has the node of the list */
     public int node(int list)
     {
-        return number(NODES_START, list);
+        return number(NODES_START, Objects.checkIndex(list, lists));
     }
 
     /** @return the first entry of the list */
     public int start(int list)
     {
-        return list == 0 ? 0 : number(endsStart, list - 1);
+        return Objects.checkIndex(list, lists) == 0 ? 0 : number(endsStart, list - 1);
     }
 
     /** @return the entry after the last one of the list */
     public int end(int list)
     {
-        return number(endsStart, list);
+        return number(endsStart, Objects.checkIndex(list, lists));
     }
 
     /** @return the ordinal of the vector of the entry */
     public int ordinal(int entry)
     {
-        return number(entriesStart, entry) & ~SharedNodeLists.RUN;
+        return number(entriesStart, Objects.checkIndex(entry, entries)) & ~SharedNodeLists.RUN;
     }
 
     /** @return whether the bytes of the vector are others than those of the one before it, or it is the first of a list */
     public boolean startsRun(int entry)
     {
-        return number(entriesStart, entry) < 0;
+        return number(entriesStart, Objects.checkIndex(entry, entries)) < 0;
     }
 
     /** @return the list of the node, -1 when only its own vector has it */

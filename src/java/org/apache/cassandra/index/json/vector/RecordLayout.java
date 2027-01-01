@@ -17,7 +17,6 @@ package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.nio.channels.FileChannel;
 import java.util.Map;
 import java.util.function.IntPredicate;
 
@@ -125,14 +124,14 @@ final class RecordLayout
      *
      * @param hasNode by ordinal
      */
-    void check(FileChannel file, IntPredicate hasNode) throws IOException
+    void check(ReadFile file, IntPredicate hasNode) throws IOException
     {
         ByteBuffer node = ByteBuffer.allocate(Integer.BYTES);
         for (int i = 0; i < samples(); i++)
         {
             int ordinal = sample(i);
             node.clear();
-            VectorFiles.readFully(file, node, start(ordinal));
+            file.readFully(node, start(ordinal));
             checkNode(node.getInt(0), hasNode.test(ordinal) ? ordinal : NO_NODE);
         }
     }

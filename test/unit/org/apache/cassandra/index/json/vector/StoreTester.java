@@ -24,6 +24,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
@@ -57,12 +58,13 @@ final class StoreTester
 
     static VectorStoreFiles.Options options(int dimension)
     {
-        return new VectorStoreFiles.Options(NONCE, dimension, COSINE, MemoryLocker.NONE);
+        // what is released is closed at once, for the tests to look at
+        return new VectorStoreFiles.Options(NONCE, dimension, COSINE, MemoryLocker.NONE, Runnable::run);
     }
 
     static StoreDirectory directory(Path path, int dimension, VectorSimilarityFunction similarity)
     {
-        return new StoreDirectory(path, new StoreId(NONCE, 1), dimension, similarity, MemoryLocker.NONE);
+        return new StoreDirectory(path, new StoreId(NONCE, 1), dimension, similarity, MemoryLocker.NONE, Runnable::run);
     }
 
     static final class Source implements VectorSource
@@ -90,6 +92,11 @@ final class StoreTester
         public long id(int ordinal)
         {
             return ids[ordinal];
+        }
+
+        int ordinal(long id)
+        {
+            return Arrays.binarySearch(ids, id);
         }
 
         @Override
@@ -163,23 +170,41 @@ final class StoreTester
     }
 
     /** Replays a log and compares it with the first vectors of the source. */
-    static VectorLog.Replay replay(VectorLog log, Source source, int count) throws IOException
+    static VectorLog.Scan replay(VectorLog log, Source source, int count) throws IOException
     {
         List<Long> positions = new ArrayList<>();
-        VectorLog.Replay replay = log.replay((id, token, key, vector, position) -> {
-            int i = positions.size();
-            assertThat(id).isEqualTo(source.ids[i]);
-            assertThat(token).isEqualTo(source.tokens[i]);
-            assertThat(key).isEqualTo(source.keys[i]);
-            assertThat(vector).isEqualTo(source.vectors[i]);
+        VectorLog.Scan replay = log.replay((record, position) -> {
+            assertIs(record, source, positions.size());
             positions.add(position);
         });
         assertThat(positions).hasSize(count);
         assertThat(replay.records).isEqualTo(count);
-        VectorReader reader = log.newReader();
+        VectorLog.Reader reader = log.newReader();
         for (int i = 0; i < count; i++)
-            assertThat(reader.readAt(positions.get(i))).isEqualTo(source.vectors[i]);
+        {
+            assertThat(reader.vector(positions.get(i))).isEqualTo(source.vectors[i]);
+            assertIs(log.read(positions.get(i)), source, i);
+        }
         return replay;
+    }
+
+    static void assertIs(VectorLog.Record record, Source source, int ordinal)
+    {
+        assertThat(record.id).isEqualTo(source.ids[ordinal]);
+        assertThat(record.token).isEqualTo(source.tokens[ordinal]);
+        assertThat(record.key).isEqualTo(source.keys[ordinal]);
+        assertThat(record.vector).isEqualTo(source.vectors[ordinal]);
+    }
+
+    /** Makes the first vectors copies of one, in the order of token then key, as a run has to be. */
+    static void makeCopies(Source source, int copies)
+    {
+        for (int i = 0; i < copies; i++)
+        {
+            source.vectors[i] = source.vectors[0];
+            source.tokens[i] = i / 3;
+            source.keys[i] = Bytes.wrap(new byte[]{ (byte) (100 + i) });
+        }
     }
 
     /** Compares everything by ordinal, as it is read. */
@@ -196,6 +221,7 @@ final class StoreTester
             assertThat(segment.ids().find(source.ids[i])).isEqualTo(i);
             assertThat(segment.ids().find(source.ids[i] + 1)).isEqualTo(-2 - i);
         }
+        read.finish();
         assertThat(segment.ids().find(source.ids[0] - 1)).isEqualTo(-1);
     }
 

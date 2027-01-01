@@ -22,7 +22,8 @@ import org.agrona.collections.IntArrayList;
 /**
  * The lists of the vectors that share a graph node, before they are written. The lists come in ascending order of their
  * nodes. In a list the vectors with the same bytes stand together, in the order of token then key bytes: a run. The
- * caller decides which vectors share a node, and gives the runs in their order.
+ * caller decides which vectors share a node. The writer of the segment refuses a run in another order or with two vectors.
+ * The order of the runs of a list has no meaning; one rule for it makes the same file of the same vectors.
  */
 public final class SharedNodeLists
 {

@@ -16,8 +16,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.Path;
+import java.util.Objects;
 
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.quantization.ProductQuantization;
@@ -41,20 +40,22 @@ public abstract class MappedCodes
 
     final int codeBytes;
     private final MappedFile file;
+    private final int size;
 
     MappedCodes(MappedFile file, int codeBytes)
     {
         this.file = file;
         this.codeBytes = codeBytes;
+        this.size = Math.toIntExact((file.length() - VectorFileHeader.BYTES) / codeBytes);
     }
 
-    static MappedCodes open(FileChannel channel, Path path, Codebook codebook, VectorSimilarityFunction similarity,
+    static MappedCodes open(ReadFile file, Codebook codebook, VectorSimilarityFunction similarity,
                             int size) throws IOException
     {
-        if (channel.size() != VectorFileHeader.BYTES + size * (long) codebook.codeBytes())
-            throw new CorruptVectorFileException(path + " has " + channel.size() + " bytes, which are not " + size
+        if (file.size() != VectorFileHeader.BYTES + size * (long) codebook.codeBytes())
+            throw new CorruptVectorFileException(file.path() + " has " + file.size() + " bytes, which are not " + size
                                                  + " codes of " + codebook.codeBytes() + " bytes");
-        return pq(new MappedFile(channel), codebook.quantization(), similarity);
+        return pq(new MappedFile(file), codebook.quantization(), similarity);
     }
 
     MappedFile file()
@@ -70,7 +71,12 @@ public abstract class MappedCodes
     /** Copies the code of a vector. */
     public void get(int ordinal, byte[] target, int offset)
     {
-        file.get(VectorFileHeader.BYTES + ordinal * (long) codeBytes, target, offset, codeBytes);
+        file.get(position(ordinal), target, offset, codeBytes);
+    }
+
+    private long position(int ordinal)
+    {
+        return VectorFileHeader.BYTES + Objects.checkIndex(ordinal, size) * (long) codeBytes;
     }
 
     /** @return the scores of the query, for one thread */
@@ -89,12 +95,13 @@ public abstract class MappedCodes
      */
     ScoreFunction.ApproximateScoreFunction scoreFunction(byte[] codes, Kernel kernel)
     {
+        MappedFile.Copier copier = file.new Copier();
         return new ScoreFunction.ApproximateScoreFunction()
         {
             @Override
             public float similarityTo(int node)
             {
-                get(node, codes, 0);
+                copier.get(position(node), codes, 0, codeBytes);
                 return kernel.similarity(0);
             }
 
@@ -111,7 +118,7 @@ public abstract class MappedCodes
                 {
                     int batch = Math.min(BATCH, count - first);
                     for (int i = 0; i < batch; i++)
-                        get(nodes[first + i], codes, i * codeBytes);
+                        copier.get(position(nodes[first + i]), codes, i * codeBytes, codeBytes);
                     for (int i = 0; i < batch; i++)
                         scores[first + i] = kernel.similarity(i * codeBytes);
                 }

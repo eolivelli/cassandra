@@ -24,6 +24,12 @@ import java.nio.file.StandardOpenOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.zip.CRC32C;
 
 import org.junit.Before;
@@ -32,6 +38,7 @@ import org.junit.Test;
 import org.junit.rules.TemporaryFolder;
 
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 
@@ -62,6 +69,11 @@ public class VectorFilesTest
         return FileChannel.open(path, StandardOpenOption.READ, StandardOpenOption.WRITE);
     }
 
+    private ReadFile read() throws IOException
+    {
+        return new ReadFile(path);
+    }
+
     private FileChannel create() throws IOException
     {
         Files.deleteIfExists(path);
@@ -71,33 +83,33 @@ public class VectorFilesTest
     @Test
     public void testHeader() throws IOException
     {
-        try (FileChannel file = create())
+        try (FileChannel file = create(); ReadFile input = read())
         {
             file.write(VectorFileHeader.encode(Kind.IDS, STORE, 12));
-            int checksum = VectorFileHeader.check(file, path, Kind.IDS, STORE, 12);
+            int checksum = VectorFileHeader.check(input, Kind.IDS, STORE, 12);
             assertThat(checksum).isNotZero();
-            assertNotThisFile(file, Kind.TOKENS, STORE, 12);
-            assertNotThisFile(file, Kind.IDS, STORE, 13);
-            assertNotThisFile(file, Kind.IDS, new StoreId(StoreTester.NONCE, 4), 12);
-            assertNotThisFile(file, Kind.IDS, new StoreId("1123456789abcdeffedcba9876543210", 3), 12);
-            assertNotThisFile(file, Kind.IDS, new StoreId("0123456789abcdeffedcba9876543211", 3), 12);
+            assertNotThisFile(input, Kind.TOKENS, STORE, 12);
+            assertNotThisFile(input, Kind.IDS, STORE, 13);
+            assertNotThisFile(input, Kind.IDS, new StoreId(StoreTester.NONCE, 4), 12);
+            assertNotThisFile(input, Kind.IDS, new StoreId("1123456789abcdeffedcba9876543210", 3), 12);
+            assertNotThisFile(input, Kind.IDS, new StoreId("0123456789abcdeffedcba9876543211", 3), 12);
 
             for (int position = 0; position < VectorFileHeader.BYTES; position++)
             {
                 ByteBuffer damaged = VectorFileHeader.encode(Kind.IDS, STORE, 12);
                 damaged.put(position, (byte) ~damaged.get(position));
                 file.write(damaged, 0);
-                assertThatThrownBy(() -> VectorFileHeader.check(file, path, Kind.IDS, STORE, 12))
+                assertThatThrownBy(() -> VectorFileHeader.check(input, Kind.IDS, STORE, 12))
                 .isInstanceOf(CorruptVectorFileException.class)
                 .hasMessageContaining(position < 8 ? "is not a file of a vector store" : "does not match its checksum");
             }
 
-            file.write(headerOfFormat(2), 0);
-            assertThatThrownBy(() -> VectorFileHeader.check(file, path, Kind.IDS, STORE, 12))
-            .isInstanceOf(UnsupportedVectorStoreException.class).hasMessageContaining("has the format 2");
+            file.write(headerOfFormat(VectorFileHeader.FORMAT + 1), 0);
+            assertThatThrownBy(() -> VectorFileHeader.check(input, Kind.IDS, STORE, 12))
+            .isInstanceOf(UnsupportedVectorStoreException.class).hasMessageContaining("has the format " + (VectorFileHeader.FORMAT + 1));
 
             file.truncate(VectorFileHeader.BYTES - 1);
-            assertThatThrownBy(() -> VectorFileHeader.check(file, path, Kind.IDS, STORE, 12))
+            assertThatThrownBy(() -> VectorFileHeader.check(input, Kind.IDS, STORE, 12))
             .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("after 63 bytes");
         }
     }
@@ -110,9 +122,9 @@ public class VectorFilesTest
         return header;
     }
 
-    private void assertNotThisFile(FileChannel file, Kind kind, StoreId store, long number)
+    private void assertNotThisFile(ReadFile input, Kind kind, StoreId store, long number)
     {
-        assertThatThrownBy(() -> VectorFileHeader.check(file, path, kind, store, number))
+        assertThatThrownBy(() -> VectorFileHeader.check(input, kind, store, number))
         .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("is another file than file " + number);
     }
 
@@ -150,12 +162,12 @@ public class VectorFilesTest
         ByteBuffer read = ByteBuffer.wrap(content).position(VectorFileHeader.BYTES + before);
         for (float value : floats)
             assertThat(read.getFloat()).isEqualTo(value);
-        try (FileChannel file = open())
+        try (FileChannel file = open(); ReadFile input = read())
         {
-            VectorFiles.checkSum(file, path, sum);
-            assertThatThrownBy(() -> VectorFiles.checkSum(file, path, new FileSum(sum.length, sum.checksum + 1)))
+            VectorFiles.checkSum(input, sum);
+            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(sum.length, sum.checksum + 1)))
             .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining("does not match its checksum");
-            assertThatThrownBy(() -> VectorFiles.checkSum(file, path, new FileSum(sum.length + 1, sum.checksum)))
+            assertThatThrownBy(() -> VectorFiles.checkSum(input, new FileSum(sum.length + 1, sum.checksum)))
             .isInstanceOf(CorruptVectorFileException.class).hasMessageContaining(" bytes, not ");
         }
         assertThatThrownBy(() -> new VectorFileWriter(path, Kind.GRAPH, STORE, 5)).isInstanceOf(IOException.class);
@@ -176,10 +188,10 @@ public class VectorFilesTest
         byte[] content = new byte[1000];
         for (int i = 0; i < content.length; i++)
             content[i] = (byte) (i * 7);
-        try (FileChannel file = create())
+        try (FileChannel file = create(); ReadFile input = read())
         {
             file.write(ByteBuffer.wrap(content));
-            MappedFile mapped = new MappedFile(file, 6, 16);
+            MappedFile mapped = new MappedFile(input, 6, 16, 64);
             assertThat(mapped.length()).isEqualTo(1000);
             ByteBuffer expected = ByteBuffer.wrap(content);
             for (int position = 0; position + 16 <= 1000; position++)
@@ -198,12 +210,123 @@ public class VectorFilesTest
         assertThat(openResources(folder.getRoot().toPath())).isEqualTo(before);
     }
 
+    /** Pieces are locked until one is refused, the next call goes on there, and the last ones are unlocked one by one. */
+    @Test
+    public void testPiecesAreLocked() throws IOException
+    {
+        List<Integer> locked = new ArrayList<>();
+        int[] allowed = { 3 };
+        MemoryLocker locker = new MemoryLocker()
+        {
+            @Override
+            public String lock(ByteBuffer piece)
+            {
+                if (locked.size() == allowed[0])
+                    return "limit";
+                locked.add(piece.capacity());
+                return null;
+            }
+
+            @Override
+            public void unlock(ByteBuffer piece)
+            {
+                piece.get(0);
+                locked.remove((Integer) piece.capacity());
+                throw new IllegalStateException("The mapping goes all the same");
+            }
+        };
+        String before = openResources(folder.getRoot().toPath());
+        try (FileChannel file = create(); ReadFile input = read())
+        {
+            file.write(ByteBuffer.allocate(1000));
+            // mappings of 512 + 16 and 488 bytes
+            MappedFile mapped = new MappedFile(input, 9, 16, 200);
+            assertThat(mapped.mappedBytes()).isEqualTo(1016);
+            assertThat(mapped.lock(locker)).isFalse();
+            assertThat(mapped.lockedBytes()).isEqualTo(528);
+            assertThat(mapped.lockFailure()).isEqualTo("limit");
+            mapped.readAhead();
+            allowed[0] = 100;
+            assertThat(mapped.lock(locker)).isTrue();
+            assertThat(mapped.lock(locker)).isTrue();
+            assertThat(locked).containsExactly(200, 200, 128, 200, 200, 88);
+            assertThat(mapped.lockedBytes()).isEqualTo(1016);
+            assertThat(mapped.lockFailure()).isNull();
+            mapped.close();
+            assertThat(locked).isEmpty();
+        }
+        assertThat(openResources(folder.getRoot().toPath())).isEqualTo(before);
+    }
+
+    /** Threads that are interrupted while they read stop, and the others never notice. */
+    @Test
+    public void testInterruptedReaderStopsAlone() throws Exception
+    {
+        Files.write(path, new byte[1 << 20]);
+        ExecutorService threads = Executors.newFixedThreadPool(3);
+        try (ReadFile input = read())
+        {
+            List<Future<Integer>> readers = new ArrayList<>();
+            AtomicBoolean isStopped = new AtomicBoolean();
+            for (int t = 0; t < 2; t++)
+            {
+                readers.add(threads.submit(() -> {
+                    int count = 0;
+                    while (!isStopped.get())
+                    {
+                        ByteBuffer buffer = ByteBuffer.allocate(1 << 16);
+                        input.readFully(buffer, count++ % 16 << 16);
+                        assertThat(buffer.hasRemaining()).isFalse();
+                    }
+                    return count;
+                }));
+            }
+            for (int i = 0; i < 300; i++)
+            {
+                CountDownLatch started = new CountDownLatch(1);
+                AtomicReference<Thread> thread = new AtomicReference<>();
+                Future<Boolean> interrupted = threads.submit(() -> {
+                    thread.set(Thread.currentThread());
+                    started.countDown();
+                    try
+                    {
+                        while (true)
+                            input.readFully(ByteBuffer.allocate(1 << 20), 0);
+                    }
+                    catch (OperationStoppedException e)
+                    {
+                        // it stays interrupted, and the next task of the thread is not
+                        return Thread.interrupted();
+                    }
+                });
+                started.await();
+                thread.get().interrupt();
+                assertThat(interrupted.get()).isTrue();
+            }
+            isStopped.set(true);
+            for (Future<Integer> reader : readers)
+                assertThat(reader.get()).isPositive();
+
+            Thread.currentThread().interrupt();
+            assertThatThrownBy(input::size).isInstanceOf(OperationStoppedException.class);
+            assertThat(Thread.interrupted()).isTrue();
+            assertThat(input.size()).isEqualTo(1 << 20);
+        }
+        finally
+        {
+            threads.shutdownNow();
+        }
+        ReadFile closed = read();
+        closed.close();
+        assertThatThrownBy(closed::size).isInstanceOf(IOException.class).hasMessageContaining("is closed");
+    }
+
     /** The file has holes, so that it takes no space. */
     @Test
     public void testFileLongerThanOneMappingCanBe() throws IOException
     {
         int numbers = 280_000_000;
-        try (FileChannel file = create())
+        try (FileChannel file = create(); ReadFile input = read())
         {
             long length = LongColumn.fileBytes(numbers);
             assertThat(length).isGreaterThan(Integer.MAX_VALUE);
@@ -211,7 +334,7 @@ public class VectorFilesTest
             for (long ordinal : ordinals)
                 file.write(ByteBuffer.allocate(8).putLong(0, ordinal + 100), VectorFileHeader.BYTES + 8 * ordinal);
             assertThat(file.size()).isEqualTo(length);
-            LongColumn column = LongColumn.open(file, path, numbers);
+            LongColumn column = LongColumn.open(input, numbers);
             for (long ordinal : ordinals)
                 assertThat(column.get((int) ordinal)).isEqualTo(ordinal + 100);
             assertThat(column.find(numbers + 99L)).isEqualTo(numbers - 1);
@@ -223,19 +346,21 @@ public class VectorFilesTest
     public void testIdsAreUnsigned() throws IOException
     {
         long[] ids = { 0, 1, Long.MAX_VALUE, Long.MIN_VALUE, -2 };
-        try (FileChannel file = create())
+        try (FileChannel file = create(); ReadFile input = read())
         {
             ByteBuffer content = ByteBuffer.allocate((int) LongColumn.fileBytes(ids.length)).position(VectorFileHeader.BYTES);
             for (long id : ids)
                 content.putLong(id);
             file.write(content.flip());
-            LongColumn column = LongColumn.open(file, path, ids.length);
+            LongColumn column = LongColumn.open(input, ids.length);
             for (int i = 0; i < ids.length; i++)
                 assertThat(column.find(ids[i])).isEqualTo(i);
             assertThat(column.find(2)).isEqualTo(-3);
             assertThat(column.find(-1)).isEqualTo(-6);
+            assertThatThrownBy(() -> column.get(-1)).isInstanceOf(IndexOutOfBoundsException.class);
+            assertThatThrownBy(() -> column.get(ids.length)).isInstanceOf(IndexOutOfBoundsException.class);
             column.file().close();
-            assertThatThrownBy(() -> LongColumn.open(file, path, 4)).isInstanceOf(CorruptVectorFileException.class);
+            assertThatThrownBy(() -> LongColumn.open(input, 4)).isInstanceOf(CorruptVectorFileException.class);
         }
     }
 
@@ -253,9 +378,9 @@ public class VectorFilesTest
                 out.finish();
             }
             byte[] content = Files.readAllBytes(path);
-            try (FileChannel file = open())
+            try (FileChannel file = open(); ReadFile input = read())
             {
-                SegmentKeys keys = SegmentKeys.open(file, path, count);
+                SegmentKeys keys = SegmentKeys.open(input, count);
                 for (int i = 0; i < count; i++)
                     assertThat(keys.get(i)).isEqualTo(source.keys[i]);
                 assertThatThrownBy(() -> keys.get(count)).isInstanceOf(IndexOutOfBoundsException.class);
@@ -266,7 +391,7 @@ public class VectorFilesTest
                 for (int position = VectorFileHeader.BYTES; position < content.length; position++)
                 {
                     file.write(ByteBuffer.wrap(new byte[]{ (byte) ~content[position] }), position);
-                    SegmentKeys damaged = SegmentKeys.open(file, path, count);
+                    SegmentKeys damaged = SegmentKeys.open(input, count);
                     for (int i = 0; i < count; i++)
                     {
                         try
@@ -283,7 +408,7 @@ public class VectorFilesTest
                     file.write(ByteBuffer.wrap(content, position, 1), position);
                 }
                 assertThat(refused).isPositive();
-                assertThatThrownBy(() -> SegmentKeys.open(file, path, 100_000)).isInstanceOf(CorruptVectorFileException.class);
+                assertThatThrownBy(() -> SegmentKeys.open(input, 100_000)).isInstanceOf(CorruptVectorFileException.class);
             }
         }
     }
@@ -309,9 +434,9 @@ public class VectorFilesTest
         }
         // 12 bytes for each list and for each vector without a node, and the two counts
         assertThat(Files.size(path)).isEqualTo(VectorFileHeader.BYTES + 8 + 12 * (3 + 6));
-        try (FileChannel file = open())
+        try (FileChannel file = open(); ReadFile input = read())
         {
-            SharedNodes shared = SharedNodes.open(file, path);
+            SharedNodes shared = SharedNodes.open(input);
             assertThat(shared.lists()).isEqualTo(3);
             assertThat(shared.vectorsWithoutNode()).isEqualTo(6);
             for (int list = 0; list < entries.length; list++)
@@ -328,6 +453,17 @@ public class VectorFilesTest
                 }
                 assertThat(read).containsExactly(Arrays.stream(entries[list]).boxed().toArray(Integer[]::new));
             }
+            for (int outside : new int[]{ -1, 3 })
+            {
+                assertThatThrownBy(() -> shared.node(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+                assertThatThrownBy(() -> shared.start(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+                assertThatThrownBy(() -> shared.end(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+            }
+            for (int outside : new int[]{ -1, 9 })
+            {
+                assertThatThrownBy(() -> shared.ordinal(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+                assertThatThrownBy(() -> shared.startsRun(outside)).isInstanceOf(IndexOutOfBoundsException.class);
+            }
             assertThat(shared.nodeOf(8)).isEqualTo(8);
             assertThat(shared.listOfNode(8)).isEqualTo(-1);
             assertThat(shared.listOfNode(7)).isEqualTo(-1);
@@ -336,10 +472,10 @@ public class VectorFilesTest
             for (int[] counts : new int[][]{ { 0, 0 }, { -1, 9 }, { 3, 8 }, { 5, 9 }, { 3, -9 }, { 3, Integer.MAX_VALUE } })
             {
                 file.write(ByteBuffer.allocate(8).putInt(0, counts[0]).putInt(4, counts[1]), VectorFileHeader.BYTES);
-                assertThatThrownBy(() -> SharedNodes.open(file, path)).isInstanceOf(CorruptVectorFileException.class);
+                assertThatThrownBy(() -> SharedNodes.open(input)).isInstanceOf(CorruptVectorFileException.class);
             }
             file.truncate(VectorFileHeader.BYTES + 7);
-            assertThatThrownBy(() -> SharedNodes.open(file, path)).isInstanceOf(CorruptVectorFileException.class);
+            assertThatThrownBy(() -> SharedNodes.open(input)).isInstanceOf(CorruptVectorFileException.class);
         }
     }
 
@@ -362,16 +498,16 @@ public class VectorFilesTest
     }
 
     @Test
-    public void testChannelReader() throws IOException
+    public void testHeaderReader() throws IOException
     {
         byte[] content = new byte[20_005];
         for (int i = 0; i < content.length; i++)
             content[i] = (byte) (i * 31 >> 3);
         ByteBuffer expected = ByteBuffer.wrap(content);
-        try (FileChannel file = create())
+        try (FileChannel file = create(); ReadFile input = read())
         {
             file.write(ByteBuffer.wrap(content));
-            ChannelReader reader = new ChannelReader(file);
+            HeaderReader reader = new HeaderReader(input);
             assertThat(reader.length()).isEqualTo(content.length);
             reader.seek(3);
             // numbers of every size over the ends of the buffer

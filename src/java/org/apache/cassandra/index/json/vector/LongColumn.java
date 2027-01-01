@@ -16,8 +16,7 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.io.IOException;
-import java.nio.channels.FileChannel;
-import java.nio.file.Path;
+import java.util.Objects;
 
 /**
  * A number of eight bytes for each vector of a segment, by ordinal, after the header of the file: the ids, which
@@ -40,12 +39,12 @@ public final class LongColumn
         return VectorFileHeader.BYTES + size * (long) Long.BYTES;
     }
 
-    static LongColumn open(FileChannel channel, Path path, int size) throws IOException
+    static LongColumn open(ReadFile file, int size) throws IOException
     {
-        if (channel.size() != fileBytes(size))
-            throw new CorruptVectorFileException(path + " has " + channel.size() + " bytes, which are not " + size
+        if (file.size() != fileBytes(size))
+            throw new CorruptVectorFileException(file.path() + " has " + file.size() + " bytes, which are not " + size
                                                  + " numbers");
-        return new LongColumn(new MappedFile(channel), size);
+        return new LongColumn(new MappedFile(file), size);
     }
 
     MappedFile file()
@@ -60,11 +59,11 @@ public final class LongColumn
 
     public long get(int ordinal)
     {
-        return file.getLong(fileBytes(ordinal));
+        return file.getLong(fileBytes(Objects.checkIndex(ordinal, size)));
     }
 
     /**
-     * Only for a column whose numbers ascend.
+     * Only for a column whose numbers ascend as unsigned ones: the ids. Tokens are signed, and in no order.
      *
      * @return the ordinal of the number, or {@code -1 - n} when it is absent and {@code n} numbers are lower
      */
