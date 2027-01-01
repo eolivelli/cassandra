@@ -99,6 +99,21 @@ public final class DocumentBuilder
     }
 
     /**
+     * As {@link #document(DocumentKey, DocumentStamp, ByteBuffer, boolean)}, with the vectors too.
+     *
+     * @param vectors called as the path indexer of the settings
+     */
+    public DocumentDescription documentWithVectors(DocumentKey key,
+                                                   DocumentStamp stamp,
+                                                   ByteBuffer json,
+                                                   boolean mustRecheck,
+                                                   PathIndexer vectors)
+    {
+        return document(key, stamp, json, mustRecheck,
+                        (k, parsed) -> settings.pathIndexer.valuesOf(k, parsed).with(vectors.valuesOf(k, parsed)));
+    }
+
+    /**
      * The document of a row with a value. A text that is not valid JSON has a document that matches no filter; of one
      * that is too large to be parsed it is not known whether it is valid.
      *

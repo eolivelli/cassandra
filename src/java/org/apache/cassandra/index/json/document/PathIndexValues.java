@@ -38,7 +38,7 @@ public final class PathIndexValues
     public static final PathIndexValues NONE = builder().build();
 
     /** The vector id of a document without a vector. */
-    static final long NO_VECTOR = -1;
+    public static final long NO_VECTOR = -1;
 
     final List<FieldValue> vectorFields;
     /** The nonces of the indexes in {@link #vectorFields}. */
@@ -73,6 +73,49 @@ public final class PathIndexValues
             {
                 builder.vectorFields.add(value);
             }
+        }
+        return builder.build();
+    }
+
+    /** @return whether the document has the id of a vector, which is not the same as having the field */
+    public boolean hasVector(String nonce)
+    {
+        return vectorId(nonce) != NO_VECTOR;
+    }
+
+    /** @return the id of the vector, {@link #NO_VECTOR} when the document has none or not the field */
+    public long vectorId(String nonce)
+    {
+        return valueOf(FieldDescription.vectorId(nonce));
+    }
+
+    /** @return the hash of the vector of a document that {@linkplain #hasVector has one} */
+    public long vectorHash(String nonce)
+    {
+        return valueOf(FieldDescription.vectorHash(nonce));
+    }
+
+    private long valueOf(FieldDescription field)
+    {
+        for (FieldValue value : vectorFields)
+        {
+            if (value.field().equals(field))
+                return value.longValue();
+        }
+        return NO_VECTOR;
+    }
+
+    /** @return the values of both, which are of different indexes */
+    PathIndexValues with(PathIndexValues other)
+    {
+        Builder builder = builder();
+        for (PathIndexValues values : List.of(this, other))
+        {
+            for (String nonce : values.vectorIndexes)
+                builder.addVectorIndex(nonce);
+            builder.vectorFields.addAll(values.vectorFields);
+            builder.textFields.addAll(values.textFields);
+            builder.analysisCuts.addAll(values.analysisCuts);
         }
         return builder.build();
     }
