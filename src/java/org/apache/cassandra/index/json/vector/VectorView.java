@@ -72,6 +72,13 @@ public final class VectorView
             return -1;
         }
 
+        long token(long place)
+        {
+            int part = part(place);
+            return part < segments.size() ? segments.get(part).tokens().get(position(place))
+                                          : recents.get(part - segments.size()).token(position(place));
+        }
+
         static long place(int part, int position)
         {
             return (long) part << Integer.SIZE | position;
@@ -123,16 +130,13 @@ public final class VectorView
     {
         private final RecentGraph graph;
         private final LiveBits live;
-        private final int size;
-        private final int[] queued;
+        private final RecentGraph.Contents contents;
 
         private RecentView(RecentGraph graph, LiveBits live)
         {
             this.graph = graph;
             this.live = live;
-            this.size = graph.size();
-            // after the size: a position of this view that is not here is in the graph
-            this.queued = graph.queuedPositions();
+            this.contents = graph.contents();
         }
 
         public RecentGraph graph()
@@ -142,7 +146,7 @@ public final class VectorView
 
         public int size()
         {
-            return size;
+            return contents.size;
         }
 
         /** @return the live vectors, by position */
@@ -160,7 +164,7 @@ public final class VectorView
         /** Calls back with the position of each vector that a search has to score itself. The graph can have it too. */
         public void forEachQueued(IntConsumer consumer)
         {
-            for (int position : queued)
+            for (int position : contents.queued)
             {
                 if (live.get(position))
                     consumer.accept(position);
@@ -276,7 +280,7 @@ public final class VectorView
         for (SegmentView segment : segments)
             count += segment.segment.size();
         for (RecentView recent : recents)
-            count += recent.size;
+            count += recent.size();
         return count;
     }
 

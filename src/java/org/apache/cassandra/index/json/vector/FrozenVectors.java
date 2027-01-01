@@ -40,7 +40,7 @@ final class FrozenVectors implements VectorSource, OrdinalMapper
 
     /**
      * @param leftOut positions
-     * @param isStopped whether the writer of the segment is to give up
+     * @param isStopped whether the writer of the segment is to give up; asked for each vector that it reads
      */
     FrozenVectors(RecentGraph graph, BitSet leftOut, BooleanSupplier isStopped)
     {

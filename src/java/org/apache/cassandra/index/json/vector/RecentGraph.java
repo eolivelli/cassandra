@@ -15,8 +15,6 @@
  */
 package org.apache.cassandra.index.json.vector;
 
-import java.io.ByteArrayOutputStream;
-import java.io.DataOutputStream;
 import java.io.IOException;
 import java.nio.ByteBuffer;
 import java.util.Arrays;
@@ -40,6 +38,7 @@ import io.github.jbellis.jvector.vector.VectorSimilarityFunction;
 import io.github.jbellis.jvector.vector.types.VectorFloat;
 
 import org.apache.cassandra.index.json.engine.Bytes;
+import org.apache.cassandra.io.util.DataOutputBuffer;
 import org.apache.cassandra.utils.ObjectSizes;
 
 /**
@@ -255,15 +254,16 @@ public final class RecentGraph
     }
 
     /**
-     * Queues a vector of the log. An id that is here already stays where it is.
+     * Queues a vector of the log.
      *
      * @param record the position of the record in the log
+     * @return whether it was queued: an id that is here already stays where it is
      */
-    synchronized void add(long id, long token, Bytes key, long record)
+    synchronized boolean add(long id, long token, Bytes key, long record)
     {
         int position = size;
         if (positions.putIfAbsent(id, position) != MISSING)
-            return;
+            return false;
         if (position >>> CHUNK_SHIFT == chunks.length)
         {
             Chunk[] grown = Arrays.copyOf(chunks, chunks.length + 1);
@@ -279,6 +279,7 @@ public final class RecentGraph
         size = position + 1;
         queue.addInt(position);
         take(POSITION_BYTES + KEY_BYTES + ObjectSizes.sizeOfArray(key.array()));
+        return true;
     }
 
     /** @return the position of the vector with the id, -1 when it is not here */
@@ -293,11 +294,21 @@ public final class RecentGraph
         return queue.size() + inserting.size();
     }
 
-    /**
-     * @return the positions that are not in the graph yet. Who looks at the graph after this call finds every position
-     * below the {@link #size} it had before in one of the two, or in both
-     */
-    synchronized int[] queuedPositions()
+    /** The vectors at one moment. Who looks at the graph later finds each of them there, or queued here, or in both. */
+    static final class Contents
+    {
+        final int size;
+        /** The positions that were not in the graph. */
+        final int[] queued;
+
+        private Contents(int size, int[] queued)
+        {
+            this.size = size;
+            this.queued = queued;
+        }
+    }
+
+    synchronized Contents contents()
     {
         int[] copy = new int[queued()];
         int next = 0;
@@ -305,7 +316,7 @@ public final class RecentGraph
             copy[next++] = i.nextValue();
         for (IntHashSet.IntIterator i = inserting.iterator(); i.hasNext();)
             copy[next++] = i.nextValue();
-        return copy;
+        return new Contents(size, copy);
     }
 
     /** @return the next position to {@link #insert}, by the caller; -1 when none is left */
@@ -372,9 +383,7 @@ public final class RecentGraph
         builder.cleanup();
         if (leftOut.isEmpty())
             return graph;
-        ByteArrayOutputStream saved = new ByteArrayOutputStream();
-        graph.save(new DataOutputStream(saved));
-        OnHeapGraphIndex copy = OnHeapGraphIndex.load(new ByteBufferReader(ByteBuffer.wrap(saved.toByteArray())), dimension,
+        OnHeapGraphIndex copy = OnHeapGraphIndex.load(new ByteBufferReader(saved()), dimension,
                                                       NEIGHBOUR_OVERFLOW, new VamanaDiversityProvider(scores, ALPHA),
                                                       similarity);
         try (GraphIndexBuilder shrinking = new GraphIndexBuilder(scores, dimension, copy, CONSTRUCTION_BEAM,
@@ -384,6 +393,15 @@ public final class RecentGraph
                 shrinking.markNodeDeleted(position);
             shrinking.cleanup();
             return shrinking.getGraph();
+        }
+    }
+
+    private ByteBuffer saved() throws IOException
+    {
+        try (DataOutputBuffer saved = new DataOutputBuffer())
+        {
+            graph.save(saved);
+            return saved.asNewBuffer();
         }
     }
 }
