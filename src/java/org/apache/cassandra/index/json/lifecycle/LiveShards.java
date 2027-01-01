@@ -85,6 +85,7 @@ import org.apache.cassandra.index.json.shard.ShardCommitData;
 import org.apache.cassandra.index.json.shard.ShardPaths;
 import org.apache.cassandra.index.json.shard.ShardSlices;
 import org.apache.cassandra.index.json.shard.TableEngineSettings;
+import org.apache.cassandra.index.json.vector.VectorStore;
 import org.apache.cassandra.index.json.write.IndexWrites;
 import org.apache.cassandra.index.json.write.IndexerPool;
 import org.apache.cassandra.index.json.write.NodeFlushes;
@@ -1426,6 +1427,61 @@ public final class LiveShards implements ReadShards, JsonIndexTableMetrics.Shard
     public long patternTermsRead()
     {
         return settings.patternTermsRead();
+    }
+
+    @Override
+    public long vectorQueue()
+    {
+        return sumOfStores(VectorStore::queued);
+    }
+
+    @Override
+    public long vectorDeadPercent()
+    {
+        long stored = sumOfStores(VectorStore::storedVectors);
+        return stored == 0 ? 0 : 100 * (stored - sumOfStores(VectorStore::liveVectors)) / stored;
+    }
+
+    @Override
+    public long vectorRecentBytes()
+    {
+        return sumOfStores(VectorStore::recentBytes);
+    }
+
+    @Override
+    public long vectorFreezes()
+    {
+        return sumOfStores(VectorStore::freezes);
+    }
+
+    @Override
+    public long vectorFreezeMillis()
+    {
+        return TimeUnit.NANOSECONDS.toMillis(sumOfStores(VectorStore::freezeNanos));
+    }
+
+    @Override
+    public long vectorWaitMillis()
+    {
+        return TimeUnit.NANOSECONDS.toMillis(sum(ShardQueue::waitedForVectorsNanos));
+    }
+
+    @Override
+    public long failedVectorStores()
+    {
+        return sumOfStores(store -> store.hasFailed() ? 1 : 0);
+    }
+
+    /** Those that the views of the data directories publish. */
+    private long sumOfStores(ToLongFunction<VectorStore> value)
+    {
+        long sum = 0;
+        for (DirectoryViews directory : views)
+        {
+            for (VectorStore store : directory.stores())
+                sum += value.applyAsLong(store);
+        }
+        return sum;
     }
 
     private long sum(ToLongFunction<ShardQueue> value)

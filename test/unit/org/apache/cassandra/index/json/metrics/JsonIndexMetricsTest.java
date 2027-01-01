@@ -84,6 +84,7 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "EntriesDropped",
                                                             "EntriesDroppedOverCeiling",
                                                             "FailedShards",
+                                                            "FailedVectorStores",
                                                             "FlushWaitsExpired",
                                                             "Gaps",
                                                             "IncompleteAnswers",
@@ -103,7 +104,19 @@ public class JsonIndexMetricsTest extends CQLTester
                                                             "GapFlushes",
                                                             "StartupRebuilds",
                                                             "UnindexedRanges",
+                                                            "VectorDeadPercent", "VectorFreezeMillis",
+                                                            "VectorFreezes", "VectorQueue",
+                                                            "VectorRecentBytes", "VectorWaitMillis",
                                                             "WritesRefusedByCoordinator");
+
+    /** Delivered ahead of the operations document. */
+    private static final Set<String> VECTOR_METRICS = Set.of("VectorQueue",
+                                                             "VectorDeadPercent",
+                                                             "VectorRecentBytes",
+                                                             "VectorFreezes",
+                                                             "VectorFreezeMillis",
+                                                             "VectorWaitMillis",
+                                                             "FailedVectorStores");
 
     /** The same for the metrics of the node. */
     private static final Set<String> NODE_METRICS = Set.of("IndexerBusyPercent",
@@ -254,7 +267,9 @@ public class JsonIndexMetricsTest extends CQLTester
                     assertThat(ofNode.put(name.group(1), type)).as(row).isNull();
             }
         }
-        assertThat(ofTables).isEqualTo(types(table));
+        Map<String, String> ofTable = types(table);
+        ofTable.keySet().removeAll(VECTOR_METRICS);
+        assertThat(ofTables).isEqualTo(ofTable);
         assertThat(ofNode).isEqualTo(types(null));
     }
 
@@ -430,7 +445,14 @@ public class JsonIndexMetricsTest extends CQLTester
                                                      Map.entry("EntriesDroppedOverCeiling", 17L),
                                                      Map.entry("AdmissionClosedForSpace", 18L),
                                                      Map.entry("SlicesBeingHealed", 19L),
-                                                     Map.entry("GapFlushes", 20L));
+                                                     Map.entry("GapFlushes", 20L),
+                                                     Map.entry("VectorQueue", 22L),
+                                                     Map.entry("VectorDeadPercent", 23L),
+                                                     Map.entry("VectorRecentBytes", 24L),
+                                                     Map.entry("VectorFreezes", 25L),
+                                                     Map.entry("VectorFreezeMillis", 26L),
+                                                     Map.entry("VectorWaitMillis", 27L),
+                                                     Map.entry("FailedVectorStores", 28L));
             for (String name : values.keySet())
                 assertThat(gauge(name, "values")).as(name).isZero();
             open.set(new FixedValues());
@@ -511,6 +533,48 @@ public class JsonIndexMetricsTest extends CQLTester
 
     private static class FixedValues implements JsonIndexTableMetrics.Shards
     {
+        @Override
+        public long vectorQueue()
+        {
+            return 22;
+        }
+
+        @Override
+        public long vectorDeadPercent()
+        {
+            return 23;
+        }
+
+        @Override
+        public long vectorRecentBytes()
+        {
+            return 24;
+        }
+
+        @Override
+        public long vectorFreezes()
+        {
+            return 25;
+        }
+
+        @Override
+        public long vectorFreezeMillis()
+        {
+            return 26;
+        }
+
+        @Override
+        public long vectorWaitMillis()
+        {
+            return 27;
+        }
+
+        @Override
+        public long failedVectorStores()
+        {
+            return 28;
+        }
+
         @Override
         public int queueUsedPercent()
         {

@@ -89,6 +89,27 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
 
         /** @return the token ranges that the reads report as incomplete */
         int incompleteRanges();
+
+        /** @return the vectors that no graph has yet */
+        long vectorQueue();
+
+        /** @return the graph nodes of the vector stores without a live vector, in percent */
+        long vectorDeadPercent();
+
+        /** @return the heap of the recent graphs, without those that only an old view has */
+        long vectorRecentBytes();
+
+        /** @return the recent graphs that became a segment since the stores opened */
+        long vectorFreezes();
+
+        /** @return the time spent in the last steps of freezes, in milliseconds */
+        long vectorFreezeMillis();
+
+        /** @return the time that the shards waited with entries for a full vector store, in milliseconds */
+        long vectorWaitMillis();
+
+        /** @return the vector stores that take no vector any more */
+        long failedVectorStores();
     }
 
     /**
@@ -127,6 +148,13 @@ public final class JsonIndexTableMetrics extends JsonIndexMetrics
         gauge("PatternTermsRead", open, Shards::patternTermsRead);
         gauge("UnindexedRanges", open, Shards::unindexedRanges);
         gauge("IncompleteRanges", open, Shards::incompleteRanges);
+        gauge("VectorQueue", open, Shards::vectorQueue);
+        gauge("VectorDeadPercent", open, Shards::vectorDeadPercent);
+        gauge("VectorRecentBytes", open, Shards::vectorRecentBytes);
+        gauge("VectorFreezes", open, Shards::vectorFreezes);
+        gauge("VectorFreezeMillis", open, Shards::vectorFreezeMillis);
+        gauge("VectorWaitMillis", open, Shards::vectorWaitMillis);
+        gauge("FailedVectorStores", open, Shards::failedVectorStores);
     }
 
     private void gauge(String name, Supplier<Shards> open, ToLongFunction<Shards> value)
