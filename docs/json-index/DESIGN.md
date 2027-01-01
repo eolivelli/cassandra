@@ -426,9 +426,9 @@ A few mechanisms carry most of the design; each is defined once and used in seve
 - **Proposed, to be confirmed by measurements:**
   - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the
     gate of phase 1, and the default of `indexer_threads`, half of the cores ([section 20](09-OPERATIONS.md));
-  - for vectors a recall of 0.95, 0.90 with a filter, and a 99th percentile under 100 ms at `LIMIT 10` on 125 million
-    vectors per node, without a filter and at half of the maximum query rate: about 35 queries per second per rack on 24
-    nodes ([section 14.2](07-SEARCH.md));
+  - for vectors, as targets and not promises, a recall of 0.95, 0.90 with a filter, with 2 million vectors in a segment,
+    and a 99th percentile under 100 ms at `LIMIT 10` on 125 million vectors per node, without a filter and at half of
+    the maximum query rate: about 35 queries per second per rack on 24 nodes ([section 14.2](07-SEARCH.md));
   - for other workloads, at most 3% of regression at each milestone, or the spread between runs when that is larger
     ([section 16](10-PROJECT.md)).
 - **Vector phase**: when a build ends with fewer vectors on a node than the training size of the codebook (64,000), how

@@ -1414,7 +1414,7 @@ million documents, 30 shards):
 | :--- | :--- | :--- |
 | Budgets: indexer queues, Lucene indexing buffers, version maps, search and aggregation space, vector budgets when a vector index exists | settings; [section 20](09-OPERATIONS.md) has the one table with their sum, without and with vectors | |
 | Memtables (not the index's) | a quarter of the heap by default | 7.8 GB |
-| Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector: 20 MB for 125 million. The merge policy also keeps the positions of the tombstones of every segment with deletes, up to 1 bit per document: 125 MB per billion documents on the node. Metric: `LiveDocsBytes`, which counts all three | 0.2–0.9 GB |
+| Live-document bitsets | 2 bits per document per open reader generation, cloned when a segment receives a deletion after a refresh (a 5 GiB segment: about 0.6 MB per clone, at most one per segment per refresh). **Grows with the index**: the accepted exception. With vectors, also the live set of the vector stores, one bit per stored vector, or up to two when vectors share graph nodes: 20 to 40 MB for 125 million. The merge policy also keeps the positions of the tombstones of every segment with deletes, up to 1 bit per document: 125 MB per billion documents on the node. Metric: `LiveDocsBytes`, which counts all three | 0.2–0.9 GB |
 | Parsed trees and descriptions of the indexer threads | at most `parse_space` (section 6.3), 2.9% of the heap, or one document that is larger: 459 MB with the limits at their maximum, 572 MB with references of 8 bytes | at most 1.0 GB |
 | Parsed trees of validation on the coordinator | the same for its own space, without descriptions; the largest tree is 146 MB, 166 MB with references of 8 bytes | at most 1.0 GB |
 | Reader state | per segment and field: 0.5–1 MB per segment with 200 dedicated paths, about a tenth of that with 20; about 50 MB per shard with 200; doubled during a generation build. The example is for 200 | 1.5–3 GB |
@@ -1596,7 +1596,7 @@ What happens in the base table without telling the index:
 | `json_index_generations` | …, `generation` | `state`, `format`, `path_indexes`, `shards`, `progress` |
 | `json_index_shards` | …, `generation`, `shard` | `start_token`, `end_token`, `directory`, `state` (building, serving, opening, failed, paused), `failure_reason`, `attempts`, `documents`, `pending_documents`, `segments`, `size`, `queue_delay_ms`, `pressure`, `refresh_lag_ms`, `has_gap`, `build_progress` |
 | `json_index_pending` | …, `target`, `entry` | `source` (an sstable, or null), `ranges`, `mode`, `cause`, `report`, `since` |
-| `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `dead_percent`, `queue`, `bulk_log_vectors` |
+| `json_index_vector_stores` (with vector search) | …, `index_name`, `directory` | `segments`, `vectors`, `graph_nodes`, `dead_percent` (of the vectors), `dead_nodes_percent`, `queue`, `bulk_log_vectors` |
 | `json_index_queries` | `query_id` alone | the index queries running on the node: `keyspace_name`, `table_name`, `kind`, `expression` (cut), `age_ms`, `phase`, `documents_visited`, `pattern_terms` (read so far for the patterns, [sections 5.6, 5.7](03-CQL.md)) |
 
 - The index size is part of `tablestats`.
