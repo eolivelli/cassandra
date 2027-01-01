@@ -17,6 +17,7 @@ package org.apache.cassandra.index.json.write;
 
 import java.io.IOException;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -24,6 +25,8 @@ import java.util.TreeMap;
 import java.util.function.LongConsumer;
 
 import javax.annotation.Nullable;
+
+import com.google.common.annotations.VisibleForTesting;
 
 import org.agrona.collections.LongArrayList;
 
@@ -42,6 +45,7 @@ import org.apache.cassandra.index.json.model.Encodings;
 import org.apache.cassandra.index.json.model.ParsedDocument;
 import org.apache.cassandra.index.json.vector.LiveChange;
 import org.apache.cassandra.index.json.vector.VectorStore;
+import org.apache.cassandra.utils.ObjectSizes;
 
 /**
  * The vectors that one shard writes for one vector index, into the store of its data directory: which id the document of
@@ -56,12 +60,21 @@ public final class ShardVectors implements VectorStore.Writer
 {
     private static final VectorTypeSupport TYPES = VectorizationProvider.getInstance().getVectorTypeSupport();
 
-    /** About the heap of a key beside the {@link DocumentKey}, which the version map has too: its state and node. */
-    private static final long KEY_BYTES = 200;
-    /** Of an id that waits, with its stamp. */
-    private static final long ID_BYTES = 2 * Long.BYTES;
+    /** The heap of a key in {@link #keys}, beside its state and the {@link DocumentKey}, which the version map counts. */
+    private static final long NODE_BYTES = mapNodeBytes();
     /** The stamp of a document that is not applied yet. */
     private static final long RUNNING = Long.MAX_VALUE;
+
+    /** @return the heap of a node of the map and of its slots, at the fullest: just past a resize of its table */
+    private static long mapNodeBytes()
+    {
+        int nodes = 769;
+        Map<Object, Object> map = new HashMap<>();
+        Object value = new Object();
+        for (int i = 0; i < nodes; i++)
+            map.put(new Object(), value);
+        return (ObjectSizes.measureDeep(map) - (nodes + 1) * ObjectSizes.measure(value) + nodes - 1) / nodes;
+    }
 
     /** Finds the vector of a document that was written before the index was created, in what its build recorded. */
     public interface EarlierVectors
@@ -88,52 +101,63 @@ public final class ShardVectors implements VectorStore.Writer
 
     private static final class Key
     {
+        private static final long BYTES = ObjectSizes.measure(new Key()) + ObjectSizes.sizeOfArray(new long[0]);
+
         /** The id that the document of the last view names. */
         long shown;
         /** The id that the last document applied names. */
         long applied;
         /** {@link #refreshes} when the last document was applied, {@link #RUNNING} before. */
         long stamp;
-        /** The ids that a later view can show, each with the stamp of its document: no freeze leaves them out. */
-        final LongArrayList waiting = new LongArrayList();
-        final LongArrayList stamps = new LongArrayList();
+        /** The ids that a later view can show, each followed by the stamp of its document: no freeze leaves them out. */
+        long[] waiting = new long[0];
+        int count;
+
+        long id(int index)
+        {
+            return waiting[2 * index];
+        }
+
+        long stamp(int index)
+        {
+            return waiting[2 * index + 1];
+        }
+
+        void setStamp(int index, long stamp)
+        {
+            waiting[2 * index + 1] = stamp;
+        }
 
         void addNamed(long id)
         {
-            int last = waiting.size() - 1;
-            if (last >= 0 && waiting.getLong(last) == id)
-                stamps.setLong(last, RUNNING);
-            else
-                addWaiting(id, RUNNING);
-        }
-
-        private void addWaiting(long id, long stamp)
-        {
-            waiting.addLong(id);
-            stamps.addLong(stamp);
+            if (count == 0 || id(count - 1) != id)
+            {
+                if (2 * count == waiting.length)
+                    waiting = Arrays.copyOf(waiting, Math.max(2, 2 * waiting.length));
+                waiting[2 * count++] = id;
+            }
+            setStamp(count - 1, RUNNING);
         }
 
         /** Forgets the ids of documents that a refresh has shown, or passed over. */
         void forgetBefore(long refresh)
         {
-            int kept = 0;
-            for (int i = 0; i < waiting.size(); i++)
+            long[] kept = new long[waiting.length];
+            int left = 0;
+            for (int i = 0; i < count; i++)
             {
-                if (stamps.getLong(i) < refresh)
+                if (stamp(i) < refresh)
                     continue;
-                waiting.setLong(kept, waiting.getLong(i));
-                stamps.setLong(kept++, stamps.getLong(i));
+                kept[2 * left] = id(i);
+                kept[2 * left++ + 1] = stamp(i);
             }
-            for (int i = waiting.size() - 1; i >= kept; i--)
-            {
-                waiting.removeAt(i);
-                stamps.removeAt(i);
-            }
+            count = left;
+            waiting = Arrays.copyOf(kept, 2 * left);
         }
 
         long bytes()
         {
-            return KEY_BYTES + waiting.size() * ID_BYTES;
+            return BYTES + NODE_BYTES + (long) waiting.length * Long.BYTES;
         }
     }
 
@@ -306,7 +330,9 @@ public final class ShardVectors implements VectorStore.Writer
             LongArrayList unnamed = new LongArrayList();
             for (Map.Entry<Long, Added> entry : added.entrySet())
             {
-                if (after.get(entry.getValue().key).vectorId(path.nonce()) != entry.getKey())
+                // without a document when a base read after the write found no row
+                PathIndexValues named = after.get(entry.getValue().key);
+                if (named == null || named.vectorId(path.nonce()) != entry.getKey())
                     unnamed.addLong(entry.getKey());
             }
             for (int i = 0; i < unnamed.size(); i++)
@@ -371,10 +397,10 @@ public final class ShardVectors implements VectorStore.Writer
             Key state = keys.get(entry.getKey());
             state.applied = entry.getValue().vectorId(path.nonce());
             state.stamp = refreshes;
-            for (int i = 0; i < state.stamps.size(); i++)
+            for (int i = 0; i < state.count; i++)
             {
-                if (state.stamps.getLong(i) == RUNNING)
-                    state.stamps.setLong(i, refreshes);
+                if (state.stamp(i) == RUNNING)
+                    state.setStamp(i, refreshes);
             }
         }
     }
@@ -465,9 +491,18 @@ public final class ShardVectors implements VectorStore.Writer
     {
         for (Key state : keys.values())
         {
-            for (int i = 0; i < state.waiting.size(); i++)
-                ids.accept(state.waiting.getLong(i));
+            for (int i = 0; i < state.count; i++)
+                ids.accept(state.id(i));
         }
+    }
+
+    @VisibleForTesting
+    synchronized long measuredBytes()
+    {
+        long bytes = ObjectSizes.measureDeep(keys);
+        for (DocumentKey key : keys.keySet())
+            bytes -= ObjectSizes.measureDeep(key);
+        return bytes;
     }
 
     /** @return about the heap of the keys */
