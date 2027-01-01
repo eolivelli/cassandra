@@ -153,10 +153,10 @@ queries per second and the latency:
 | Per node | 24 nodes | 48 nodes |
 | :--- | :--- | :--- |
 | Vectors | 125 million | 62.5 million |
-| Disk to plan, with dead vectors, logs and compactions | 1.5 TB | 0.75 TB |
+| Disk to plan, with dead vectors, logs and compactions | 0.44 TB | 0.22 TB |
 | Locked in memory: codes and ids, with 20% dead vectors | 60 GB: needs 192 GB of RAM with a 31 GB heap and the default `vector_codes_space` | 31 GB: fits 128 GB of RAM |
 | Other per-vector data in the page cache | 6 GB | 3 GB |
-| Graph segments, at most 2 million vectors each with a 31 GB heap | 90 | 48 |
+| Graph segments, at most 7.8 million vectors each with a 31 GB heap | 27 | 17 |
 | Build of all the graphs | about 13 hours | about 6.5 hours |
 | New vectors sustained, 8 build threads | 700/s | the same |
 | Changed vectors sustained: each one also leaves a dead one in a full segment, about 4 more constructions at `vector_compaction_dead_percent` 20 | 330/s | the same |
@@ -166,7 +166,7 @@ queries per second and the latency:
 - These come on top of the document index: size the memory of such a node for both.
 - A node with **one data directory** (striped disks) is recommended for a table where vectors dominate: each directory
   has its own store, so more directories mean more and smaller graph segments to search.
-- 5 billion vectors depend on larger graph segments and are not a target of the first version.
+- 5 billion vectors depend on graph segments of 20 million and more, and are not a target of the first version.
 
 ### 18.2 Horizontal: adding nodes
 

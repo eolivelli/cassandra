@@ -222,7 +222,8 @@ chooses the index; a query has one vector sort and can carry a filter.
 SELECT id, doc, json_index_similarity(doc) FROM shop.products
  WHERE expr(products_idx, '{"filter": {"brand": "acme"}, "sort": {"$vector": [0.11, 0.09, ...]}}') LIMIT 10;
 
--- nearest by image embedding; the vector in binary form (base64 of big-endian float32)
+-- nearest by image embedding; the vector in binary form (base64 of big-endian float32), recommended in
+-- production for documents and queries; numbers as above are for demonstrations and quick tests
 SELECT * FROM shop.products
  WHERE expr(products_idx, '{"sort": {"image.embedding": {"$binary": "PczMzT3MzM0..."}}}') LIMIT 10;
 
@@ -342,13 +343,14 @@ The index can also keep documents whose rows left the base table with a drop of 
 cases ([section 12](05-BUILDS-LIFECYCLE.md)). Queries that return rows reject them; `json_index_count` and aggregations
 that do not verify may include them, with no bound on the time.
 
-**Lexical and vector search** ([07](07-SEARCH.md)) are path indexes on the same column. BM25 is Lucene's. Vectors
-are not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory.
-A search walks a graph on disk with compressed (PQ) codes that are **resident in memory by default**, outside the
-heap; the option `traversal_codes: disk` puts them in the graph file instead, for cold data. Which vectors are live is
-derived from the Lucene documents and held as one bit per stored vector, which changes at a refresh, with the documents:
-a search by text and one by vector see the same rows. The replica ranks the best candidates again on
-the full vectors.
+**Lexical and vector search** ([07](07-SEARCH.md)) are path indexes on the same column. BM25 is Lucene's. Vectors are
+not in Lucene: jvector graphs live in vector stores beside the shards, one per vector index and data directory. A search
+walks a graph on disk with compressed (PQ) codes that are **resident in memory by default**, outside the heap; the
+option `traversal_codes: disk` puts them in the graph file instead, for cold data. Which vectors are live is derived
+from the Lucene documents and held as one bit per stored vector, which changes at a refresh, with the documents: a
+search by text and one by vector see the same rows. The index keeps the vectors with one byte per dimension and no full
+copy: the replica ranks the best candidates with these, and the coordinator computes the exact similarity from the rows,
+of which it reads 20% more than the `LIMIT`.
 
 **What bounds it** ([08](08-SCALABILITY.md)). Writes, point reads and index size scale with nodes. A ring-wide
 query is a scatter-gather: adding nodes shortens queries whose work is proportional to data and does nothing for
@@ -428,9 +430,12 @@ A few mechanisms carry most of the design; each is defined once and used in seve
     gate of phase 1, and the default of `indexer_threads`, half of the cores ([section 20](09-OPERATIONS.md));
   - for vectors, as targets and not promises, a recall of 0.95, 0.90 with a filter, with 2 million vectors in a segment,
     and a 99th percentile under 100 ms at `LIMIT 10` on 125 million vectors per node, without a filter and at half of
-    the maximum query rate: about 35 queries per second per rack on 24 nodes ([section 14.2](07-SEARCH.md));
+    the maximum query rate: about 120 queries per second per rack on 24 nodes ([section 14.2](07-SEARCH.md));
   - for other workloads, at most 3% of regression at each milestone, or the spread between runs when that is larger
     ([section 16](10-PROJECT.md)).
+- **Vectors, large segments and no full copy**: the recall of a segment of 8 million vectors, and of graphs built
+  several times from the stored vectors, is not measured; it is before the formats are frozen. The heap budgets with a
+  vector index add up to 79% of a 31 GB heap ([section 20](09-OPERATIONS.md)).
 - **Vector phase**: when a build ends with fewer vectors on a node than the training size of the codebook (64,000), how
   bulk logs larger than one freeze are converted is not defined yet ([section 14.2](07-SEARCH.md)).
 - **High-risk changes in shared code** ([section 13](10-PROJECT.md)): the commit hook on the path of every flush and

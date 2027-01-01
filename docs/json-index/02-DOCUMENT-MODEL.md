@@ -196,6 +196,23 @@ Empty containers follow the same rows: `[]` has a hash and the length 0, `{}` ha
   An extended value is **one scalar** everywhere: in the limits of section 4.5 it is no container, its member is not a
   property, and `$date` is not a segment of a path.
   `$uuid` and `$objectId` are equal to the plain string of their text in lower case, as in the Data API.
+- **A vector is written in one of two forms.** **`$binary` is recommended, for production and for benchmarks.** An array
+  of numbers is supported too, for demonstrations and quick tests, in documents and in queries. `$binary` holds the
+  components in order, each a `float32` of 4 bytes, the **most significant byte first** (big-endian), in base64 of the
+  standard alphabet (`+` and `/`), without line breaks, with its padding complete or absent: 1,536 dimensions are 6,144
+  bytes and 8,192 characters. This is the only binary form, in all documents, queries and clients.
+
+  The form is a cost of the table and of each vector search, since the index keeps no full vector and reads that of the
+  row. Measured for the value of one vector of 384 dimensions:
+
+  | Form | Bytes | After LZ4 | After Zstd |
+  | :--- | :--- | :--- | :--- |
+  | `$binary` | 2,050 | 2,050 | 1,529 |
+  | numbers, shortest form of a `float` | 4,690 | 3,304 | 1,978 |
+  | numbers, as `double` | 8,037 | 6,187 | 3,699 |
+
+  Decoding `$binary` is one pass over a block of bytes; an array is a parse of each number. The CPU of the two is not
+  measured.
 - **`$binary`** is accepted at any path, so that a path can get a vector index later, and dropping one
   does not make rows impossible to update. It is a leaf with only its `_exists` term, no element term, and the sort key
   of an object: no filter operand can name such a value, so only `$exists: true` and negations match it. Containers hash
