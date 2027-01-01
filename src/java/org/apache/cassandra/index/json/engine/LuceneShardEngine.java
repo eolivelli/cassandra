@@ -288,7 +288,7 @@ final class LuceneShardEngine implements ShardEngine
 
     private void commitFirst(CommitData data) throws IOException
     {
-        writeCommit(() -> data);
+        writeCommit(() -> data, () -> {});
         updateView();
         merges.updateSegments();
         openedCommit = data;
@@ -783,9 +783,9 @@ final class LuceneShardEngine implements ShardEngine
     }
 
     @Override
-    public long commit(Supplier<CommitData> data) throws IOException
+    public long commit(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException
     {
-        long sequence = writeCommit(data);
+        long sequence = writeCommit(data, beforeDurable);
         try
         {
             merges.find();
@@ -797,7 +797,7 @@ final class LuceneShardEngine implements ShardEngine
         return sequence;
     }
 
-    private long writeCommit(Supplier<CommitData> data) throws IOException
+    private long writeCommit(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException
     {
         synchronized (committing)
         {
@@ -820,6 +820,9 @@ final class LuceneShardEngine implements ShardEngine
             try
             {
                 writer.setLiveCommitData(encoded);
+                // the files of the commit are synced, and a restart does not find it until the next call
+                writer.prepareCommit();
+                beforeDurable.run();
                 long sequence = writer.commit();
                 committedChange = sequence;
                 return sequence;

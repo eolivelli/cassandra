@@ -2528,6 +2528,39 @@ public abstract class ShardEngineTester
         assertThat(committedTokens("shard")).containsExactly(1L);
     }
 
+    @Test
+    public void testStepBeforeACommitIsDurable() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, replace(1));
+        List<String> calls = new ArrayList<>();
+        engine.commit(() -> {
+            calls.add("data");
+            return data("first");
+        }, () -> {
+            calls.add("step");
+            assertThat(factory.readLastCommit(directory("shard"))).isEqualTo(data("created"));
+        });
+        assertThat(calls).containsExactly("data", "step");
+        assertThat(factory.readLastCommit(directory("shard"))).isEqualTo(data("first"));
+    }
+
+    @Test
+    public void testStepBeforeACommitIsDurableThatFails() throws Exception
+    {
+        ShardEngine engine = create("shard");
+        apply(engine, replace(1));
+        engine.commit(() -> data("first"));
+        apply(engine, replace(2));
+        IOException error = new IOException("step");
+        assertThatThrownBy(() -> engine.commit(() -> data("second"), () -> { throw error; }))
+            .isInstanceOf(EngineFailedException.class).hasRootCause(error);
+        assertThat(engine.failure()).isNotNull();
+        engine.close();
+        assertThat(factory.readLastCommit(directory("shard"))).isEqualTo(data("first"));
+        assertThat(committedTokens("shard")).containsExactly(1L);
+    }
+
     /**
      * What the supplier reads has a lock of its own, which no thread holds while it calls the engine.
      */

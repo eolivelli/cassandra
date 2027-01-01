@@ -110,9 +110,9 @@ final class QueuedShardEngine implements ShardEngine
     }
 
     @Override
-    public long commit(Supplier<CommitData> data) throws IOException
+    public long commit(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException
     {
-        return engine.commit(data);
+        return engine.commit(data, beforeDurable);
     }
 
     @Override

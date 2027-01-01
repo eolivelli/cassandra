@@ -560,18 +560,27 @@ public class InMemoryShardEngine implements ShardEngine
     }
 
     @Override
-    public long commit(Supplier<CommitData> data) throws IOException
+    public long commit(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException
     {
-        long committed = commitLocked(data);
+        long committed = commitLocked(data, beforeDurable);
         submitMergeIfDue();
         return committed;
     }
 
-    private synchronized long commitLocked(Supplier<CommitData> data) throws IOException
+    private synchronized long commitLocked(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException
     {
         checkCanChange();
         writeSegment();
         InMemoryShards.Commit commit = new InMemoryShards.Commit(askForData(data), documents, fieldTypes);
+        try
+        {
+            beforeDurable.run();
+        }
+        catch (IOException | RuntimeException | Error e)
+        {
+            fail(EngineFailedException.Reason.FAILED, e);
+            throw failure;
+        }
         shards.write(directory, generation + 1, commit);
         InMemoryShards.Commit previous = lastCommit;
         generation++;

@@ -259,7 +259,28 @@ public interface ShardEngine extends AutoCloseable
      * @return the sequence of the commit: it has every change whose sequence is not above it
      * @throws EngineFailedException the commit may still have been made: the shard then opens at it
      */
-    long commit(Supplier<CommitData> data) throws IOException;
+    default long commit(Supplier<CommitData> data) throws IOException
+    {
+        return commit(data, () -> {});
+    }
+
+    /**
+     * What a commit waits for before it is durable.
+     */
+    interface CommitStep
+    {
+        void run() throws IOException;
+    }
+
+    /**
+     * As {@link #commit(Supplier)}, for documents that name something kept elsewhere, which has to be durable before
+     * them.
+     *
+     * @param beforeDurable called once, after {@code data}, when the documents of the commit are fixed and before the
+     * commit can be found by a restart: what the documents name is durable when it returns. It can do I/O, and must not
+     * call the engine. When it throws nothing is committed, and the engine has failed.
+     */
+    long commit(Supplier<CommitData> data, CommitStep beforeDurable) throws IOException;
 
     /**
      * @return the data of the commit at which this engine was opened or created. Later commits do not change it.
