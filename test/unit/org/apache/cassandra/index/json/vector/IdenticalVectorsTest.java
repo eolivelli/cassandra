@@ -23,7 +23,6 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
-import java.util.function.IntUnaryOperator;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 
@@ -125,13 +124,34 @@ public class IdenticalVectorsTest
         List<Integer> otherFirst = new ArrayList<>(order);
         Collections.swap(otherFirst, 0, otherFirst.indexOf(2000));
         try (Search inOrder = new Search(0, 100, 0);
-             Search copy = new Search(0, 100, 0, copyFirst::get);
-             Search other = new Search(0, 100, 0, otherFirst::get))
+             Search copy = new Search(0, 100, 0, array(copyFirst));
+             Search other = new Search(0, 100, 0, array(otherFirst)))
         {
             assertThat(inOrder.recall(anywhere, Bits.ALL, Integer.MAX_VALUE)).isLessThan(0.7);
             assertThat(copy.recall(anywhere, Bits.ALL, Integer.MAX_VALUE)).isLessThan(0.7);
             assertThat(other.recall(anywhere, Bits.ALL, Integer.MAX_VALUE)).isGreaterThan(0.9);
         }
+    }
+
+    /** One node for the copies, which is accepted when one of them is: where they were loaded does not matter any more. */
+    @Test
+    public void testOneNodeForCopiesThatWereTheFirst() throws IOException
+    {
+        VectorFloat<?>[] anywhere = VectorData.clustered(100, DIMENSION, 8);
+        int[] distinct = IntStream.range(0, VECTORS).filter(i -> i == 0 || i >= GROUP).toArray();
+        try (Search search = new Search(0, GROUP, 0, distinct))
+        {
+            Bits withCopy = node -> node == 0 || search.others.get(node);
+            assertThat(search.recall(anywhere, withCopy, Integer.MAX_VALUE)).isGreaterThan(0.9);
+            assertThat(search.recall(withCopy, Integer.MAX_VALUE)).isGreaterThan(0.9);
+            assertThat(search.recall(search.others, Integer.MAX_VALUE)).isGreaterThan(0.9);
+            assertThat(search.meanExpanded).isLessThan(2 * BEAM);
+        }
+    }
+
+    private static int[] array(List<Integer> order)
+    {
+        return order.stream().mapToInt(i -> i).toArray();
     }
 
     private static void assertLimitLosesNeighbours(Search search)
@@ -161,13 +181,13 @@ public class IdenticalVectorsTest
          */
         Search(int first, int size, float noise) throws IOException
         {
-            this(first, size, noise, IntUnaryOperator.identity());
+            this(first, size, noise, IntStream.range(0, VECTORS).toArray());
         }
 
         /**
-         * @param order the ordinal that is inserted at each turn
+         * @param order the ordinals to insert, in this order
          */
-        Search(int first, int size, float noise, IntUnaryOperator order) throws IOException
+        Search(int first, int size, float noise, int[] order) throws IOException
         {
             this.first = first;
             others = node -> node < first || node >= first + size;
@@ -188,7 +208,7 @@ public class IdenticalVectorsTest
                 queries[q] = VectorData.unit(values);
             }
             BuildScoreProvider build = BuildScoreProvider.randomAccessScoreProvider(VectorData.values(vectors), COSINE);
-            view = new BoundedView(VectorData.build(build, VectorData.values(vectors), pool, order).getView());
+            view = new BoundedView(VectorData.build(build, VectorData.values(vectors), pool, order, false, false).getView());
             searcher = new GraphFile.ViewSearcher(view);
         }
 

@@ -26,6 +26,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.TimeUnit;
+import java.util.stream.IntStream;
 
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -308,6 +309,104 @@ public class GraphSearchTest
                     assertThat(searcher.reader.reads()).isBetween((long) expanded, expanded + 2L * queries.length);
                 }
             }
+        }
+    }
+
+    /** The upper levels are on heap, and change neither the records nor how they are read. */
+    @Test
+    public void testGraphWithUpperLevels() throws IOException
+    {
+        ImmutableGraphIndex graph = VectorData.build(BuildScoreProvider.pqBuildScoreProvider(COSINE, pqVectors),
+                                                     VectorData.values(vectors), pool, ordinals(0), true, true);
+        assertThat(graph.getMaxLevel()).isPositive();
+        for (boolean isFused : new boolean[]{ false, true })
+        {
+            Path path = folder.getRoot().toPath().resolve("levels-" + isFused);
+            GraphFile.write(path, graph, VectorData.values(vectors), isFused ? pqVectors : null, true);
+            try (GraphFile levels = new GraphFile(path);
+                 GraphFile.Searcher searcher = levels.new Searcher(BEAM))
+            {
+                if (!isFused)
+                    assertThat(levels.layout.recordBytes).isEqualTo(file.layout.recordBytes);
+                assertThat(levels.graph.ramBytesUsed()).isGreaterThan(file.graph.ramBytesUsed() + VECTORS);
+                FullVectors full = levels.fullVectors();
+                float[] kth = VectorData.kthSimilarities(vectors, QUERIES, K, Bits.ALL, pool);
+                int found = 0;
+                for (int q = 0; q < QUERIES.length; q++)
+                {
+                    long before = searcher.reader.reads();
+                    ScoreFunction codes = isFused ? searcher.fusedScores(QUERIES[q]) : pqCodes.scoreFunction(QUERIES[q]);
+                    SearchResult result = searcher.search(QUERIES[q], codes, BEAM, Bits.ALL, Integer.MAX_VALUE, never());
+                    for (SearchResult.NodeScore node : result.getNodes())
+                        found += COSINE.compare(QUERIES[q], full.read(node.node)) >= kth[q] ? 1 : 0;
+                    // the nodes expanded in the upper levels are not read
+                    assertThat(searcher.reader.reads() - before)
+                    .isBetween((long) BEAM, (long) result.getExpandedCountBaseLayer() + 2);
+                    assertThat(result.getExpandedCountBaseLayer()).isLessThan(searcher.view.expanded());
+                }
+                assertThat(found / (double) (K * QUERIES.length)).isGreaterThan(0.9);
+            }
+        }
+    }
+
+    /** A copy can keep its ordinal without having a node. */
+    @Test
+    public void testOrdinalsWithoutNode() throws IOException
+    {
+        int first = 1000;
+        ImmutableGraphIndex graph = VectorData.build(BuildScoreProvider.pqBuildScoreProvider(COSINE, pqVectors),
+                                                     VectorData.values(vectors), pool, ordinals(first), false, false);
+        Path path = folder.getRoot().toPath().resolve("gaps");
+        GraphFile.write(path, graph, VectorData.values(vectors));
+        try (GraphFile gaps = new GraphFile(path);
+             GraphFile.Searcher searcher = gaps.new Searcher(BEAM))
+        {
+            assertThat(gaps.graph.size(0)).isEqualTo(VECTORS - first + 1);
+            assertThat(gaps.graph.getIdUpperBound()).isEqualTo(VECTORS);
+            Bits withNode = node -> node == 0 || node >= first;
+            FullVectors full = gaps.fullVectors();
+            float[] kth = VectorData.kthSimilarities(vectors, QUERIES, K, withNode, pool);
+            int found = 0;
+            for (int q = 0; q < QUERIES.length; q++)
+            {
+                SearchResult result = searcher.search(QUERIES[q], pqCodes.scoreFunction(QUERIES[q]), BEAM, Bits.ALL,
+                                                      Integer.MAX_VALUE, never());
+                for (SearchResult.NodeScore node : result.getNodes())
+                {
+                    assertThat(withNode.get(node.node)).isTrue();
+                    found += COSINE.compare(QUERIES[q], full.read(node.node)) >= kth[q] ? 1 : 0;
+                }
+            }
+            assertThat(found / (double) (K * QUERIES.length)).isGreaterThan(0.9);
+        }
+    }
+
+    /** @return the first ordinal and those from the given one on */
+    private static int[] ordinals(int from)
+    {
+        return IntStream.range(0, VECTORS).filter(i -> i == 0 || i >= from).toArray();
+    }
+
+    /** The walk can begin at any node, but with codes in the records only the entry node of the file has a score. */
+    @Test
+    public void testWalkBeginsAtTheNodeGiven() throws IOException
+    {
+        int entry = VECTORS / 2;
+        VectorFloat<?> query = QUERIES[0];
+        try (GraphFile.Searcher searcher = file.new Searcher(BEAM))
+        {
+            searcher.view.enterAt(entry);
+            SearchResult result = searcher.search(query, pqCodes.scoreFunction(query), BEAM, Bits.ALL, 0, never());
+            assertThat(result.getNodes()).hasSize(1).allMatch(node -> node.node == entry);
+        }
+        Path path = folder.getRoot().toPath().resolve("fused-entry");
+        GraphFile.write(path, heapGraph, VectorData.values(vectors), pqVectors, true);
+        try (GraphFile fused = new GraphFile(path);
+             GraphFile.Searcher searcher = fused.new Searcher(BEAM))
+        {
+            searcher.view.enterAt(entry);
+            assertThatThrownBy(() -> searcher.search(query, searcher.fusedScores(query), BEAM, Bits.ALL, 0, never()))
+            .isInstanceOf(IllegalArgumentException.class).hasMessageContaining("not in the hierarchy");
         }
     }
 

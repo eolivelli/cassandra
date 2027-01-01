@@ -23,6 +23,7 @@ import java.util.function.LongSupplier;
 import org.agrona.collections.Long2LongHashMap;
 
 import io.github.jbellis.jvector.graph.ImmutableGraphIndex;
+import io.github.jbellis.jvector.graph.ImmutableGraphIndex.NodeAtLevel;
 import io.github.jbellis.jvector.graph.NodesIterator;
 import io.github.jbellis.jvector.graph.similarity.ScoreFunction;
 import io.github.jbellis.jvector.util.Bits;
@@ -45,6 +46,9 @@ final class BoundedView implements ImmutableGraphIndex.View
     private long deadlineNanos;
     private int expanded;
     private boolean stopped;
+
+    /** Where the walks begin, null for the entry node of the graph. */
+    private NodeAtLevel entry;
 
     private int maxCopies = Integer.MAX_VALUE;
     private IntToLongFunction codeHashes;
@@ -75,6 +79,15 @@ final class BoundedView implements ImmutableGraphIndex.View
     {
         this.codeHashes = codeHashes;
         this.maxCopies = maxCopies;
+    }
+
+    /**
+     * The searches that follow begin at the node, in the lowest level, and not at the entry node of the graph. Their score
+     * function must know the score of the node.
+     */
+    void enterAt(int node)
+    {
+        entry = new NodeAtLevel(0, node);
     }
 
     /**
@@ -153,9 +166,9 @@ final class BoundedView implements ImmutableGraphIndex.View
     }
 
     @Override
-    public ImmutableGraphIndex.NodeAtLevel entryNode()
+    public NodeAtLevel entryNode()
     {
-        return view.entryNode();
+        return entry == null ? view.entryNode() : entry;
     }
 
     @Override

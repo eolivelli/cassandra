@@ -27,7 +27,6 @@ import java.util.Random;
 import java.util.concurrent.ForkJoinPool;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntConsumer;
-import java.util.function.IntUnaryOperator;
 import java.util.stream.IntStream;
 
 import io.github.jbellis.jvector.graph.GraphIndexBuilder;
@@ -159,28 +158,26 @@ final class VectorData
     static ImmutableGraphIndex build(BuildScoreProvider scores, RandomAccessVectorValues vectors, ForkJoinPool pool)
     throws IOException
     {
-        return build(scores, vectors, pool, IntUnaryOperator.identity());
+        return build(scores, vectors, pool, IntStream.range(0, vectors.size()).toArray(), false, false);
     }
 
     /**
-     * @param order the ordinal that is inserted at each turn
+     * @param order the ordinals to insert, in this order; the graph has no node for the others
+     * @param isHierarchical whether some of the nodes are in upper levels too, where the walks then begin
+     * @param isRefined whether the edges are improved at the end, which jvector only does with upper levels
      */
     @SuppressWarnings("deprecation")
     static ImmutableGraphIndex build(BuildScoreProvider scores, RandomAccessVectorValues vectors, ForkJoinPool pool,
-                                     IntUnaryOperator order) throws IOException
+                                     int[] order, boolean isHierarchical, boolean isRefined) throws IOException
     {
-        // no hierarchy; without it jvector does no second pass, whatever it is told
         try (GraphIndexBuilder builder = new GraphIndexBuilder(scores, vectors.dimension(), DEGREE, CONSTRUCTION_BEAM,
-                                                               1.2f, 1.2f, false, false, pool, pool))
+                                                               1.2f, 1.2f, isHierarchical, isRefined, pool, pool))
         {
             AtomicInteger next = new AtomicInteger();
             parallel(pool, pool.getParallelism(), thread -> {
                 RandomAccessVectorValues own = vectors.isValueShared() ? vectors.copy() : vectors;
-                for (int i = next.getAndIncrement(); i < own.size(); i = next.getAndIncrement())
-                {
-                    int ordinal = order.applyAsInt(i);
-                    builder.addGraphNode(ordinal, own.getVector(ordinal));
-                }
+                for (int i = next.getAndIncrement(); i < order.length; i = next.getAndIncrement())
+                    builder.addGraphNode(order[i], own.getVector(order[i]));
             });
             builder.cleanup();
             return builder.getGraph();

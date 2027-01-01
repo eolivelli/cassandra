@@ -35,6 +35,7 @@ import io.github.jbellis.jvector.graph.RandomAccessVectorValues;
 import io.github.jbellis.jvector.graph.SearchResult;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndex;
 import io.github.jbellis.jvector.graph.disk.OnDiskGraphIndexWriter;
+import io.github.jbellis.jvector.graph.disk.OrdinalMapper;
 import io.github.jbellis.jvector.graph.disk.feature.Feature;
 import io.github.jbellis.jvector.graph.disk.feature.FeatureId;
 import io.github.jbellis.jvector.graph.disk.feature.FusedPQ;
@@ -106,6 +107,8 @@ final class GraphFile implements AutoCloseable
         OnDiskGraphIndexWriter.Builder builder = new OnDiskGraphIndexWriter.Builder(graph, path);
         if (aligned)
             builder.withPageAlignment(PAGE_BYTES);
+        if (graph.size(0) < graph.getIdUpperBound())
+            builder.withMapper(new SameOrdinals(graph));
         builder.with(new NVQ(nvq));
         if (fused != null)
             builder.with(new FusedPQ(graph.getDegree(0), fused.getCompressor()));
@@ -119,6 +122,24 @@ final class GraphFile implements AutoCloseable
                 states.put(FeatureId.FUSED_PQ, node -> new FusedPQ.State(view, fused, node));
             states.put(FeatureId.SEPARATED_VECTORS, node -> new InlineVectors.State(vectors.getVector(node)));
             writer.write(states);
+        }
+    }
+
+    /** Each node keeps its ordinal, and the ordinals without a node get an empty record. */
+    private static final class SameOrdinals extends OrdinalMapper.IdentityMapper
+    {
+        private final ImmutableGraphIndex graph;
+
+        SameOrdinals(ImmutableGraphIndex graph)
+        {
+            super(graph.getIdUpperBound() - 1);
+            this.graph = graph;
+        }
+
+        @Override
+        public int newToOld(int ordinal)
+        {
+            return graph.containsNode(ordinal) ? ordinal : OMITTED;
         }
     }
 
