@@ -524,12 +524,47 @@ too few are left for the level. The search verb is never sent to a node that doe
 | `json_index_count(doc)`, `json_index_aggs(doc)` | [section 11](06-READ-PATH.md). Approximate; [section 10.5](06-READ-PATH.md) says how a count can differ. An exact count is `SELECT count(*)` with the expression: the rows are checked, at most `count_max_rows` of them. `"verify"` is not accepted with `json_index_count` yet. A user function `json_index_count(text)` of the keyspace is used in its place for a column; with a literal as argument the call is ambiguous |
 | `json_index_similarity(doc)`, `json_index_score(doc)` | a `float` per row, beside any other selected column: the similarity of a vector sort, the score of a BM25 sort, both with `$hybrid` ([section 14](07-SEARCH.md)). An error with any other query, with `DISTINCT`, and on any column but the indexed one. `json_index_score` is built, `json_index_similarity` comes with the vectors in phase 6 |
 | `json_index_lexical_rank(doc)`, `json_index_vector_rank(doc)` | an `int` per row: its place, from 1, in the list of that side of a sort with `$hybrid`, null when it is not in the list ([section 14.3](07-SEARCH.md)). An error with any other query, with `DISTINCT`, and on any column but the indexed one. Phase 6 |
+| `json_project(doc, '<projection>')` | the part of the document that the client wants, a `text`, beside any other selected column, with or without `expr`: see below. Built |
 | any projection | allowed: the expression adds the JSON column to the columns the replicas read |
 
 **Why other columns are rejected above `ONE`.** The JSON that matches may be on replica A only and `other = 1` on
 replica B only. The merged row matches, but A drops it for the other column, and B's index does not select the key:
 the row would be missing without a sign. The replicas cannot disagree on the primary key of a row, so clustering columns
 can be restricted at every level. The level is known at execution, so the check runs there.
+
+**A part of the document**: `json_project(doc, '{"name": 1, "address.city": 1}')`. A scalar function like the others, on
+any `text` value that holds a JSON object, in a table with or without the index; its second argument is a literal, a
+bind marker or a column. **It runs on the coordinator**, on the rows that the replicas returned: it saves bytes between
+the coordinator and the client, and the parsing there, but nothing between the replicas and the coordinator, nor the
+read of the cell from disk (row 4.16 of the [plan](IMPLEMENTATION-PLAN.md)).
+
+| Projection | Result |
+| :--- | :--- |
+| `{"a": 1, "b.c": 1}`, or `true`, or any number but 0, by its digits: `1e-400` includes | these paths only, and `_id` |
+| `{"a": 0, "b": {"c": false}}` | everything but these paths, `$vector`, `$vectorize` and `$lexical` |
+| `{"a": {"$slice": 2}}`; `-2`; `[1, 3]`; `[-3, 2]` | of the array at `a` the first 2 elements; the last 2; 3 after the first one; 2 from the third last. Another value is kept. It is neither an inclusion nor an exclusion: alone it keeps the other fields |
+| `"_id": 0`, `"$vector": 1`, ... beside any of them | `_id` is left out, the reserved field included. They do not decide the kind either: `{"_id": 1}` alone is everything but the reserved fields |
+| `{}` | everything but the reserved fields |
+| `{"*": 1}`, `{"*": 0}`, alone | the whole document; `{}` |
+
+- **Paths** are those of a filter, with the same escapes, and the same refusals: a segment that starts with `$`, a path
+  below `_id` or a reserved field. A path goes through arrays to each of their elements. An all-digit segment is the name
+  of a member only, never a position. An object on the way stays when nothing of it is wanted, as `{}`, and so does a
+  scalar on the way. To the function an extended value such as `{"$date": 5}` is an object.
+- **Errors**, all invalid requests that name the function: a projection that both includes and leaves out, a path given
+  twice or with one above it, a null projection, one of more than 65,535 bytes; a document that is not valid JSON, or
+  not an object, also when the fault is in a part that is left out. In a selection a literal projection is checked when
+  the statement is prepared, a bound one at each execution, also without rows. A null or empty document gives null.
+- **The copy** has no white space between the values and is otherwise what the document has: the order of the members,
+  numbers (`1.0`, `1e400`), escapes, and both members of a name given twice, which are projected alike, so the last one
+  still wins. It is made while the document is parsed, without a tree, by the parser of the index, with its bound of
+  1,000 nested levels. A literal or bound projection is parsed when an execution or a page starts, not for each row;
+  one from a column is parsed for each row.
+- **A user function** `json_project(text, text)` of the keyspace makes `json_project(doc, '...')` and
+  `json_project(doc, ?)` ambiguous, an error, also for a statement that used the user function before the upgrade. The
+  name of the keyspace tells them apart: `ks.json_project(...)` or `system.json_project(...)`.
+- **A masked column**, in a table without the index, gives the function the masked value. Without `UNMASK` the
+  statement fails with "invalid document", unless the mask is null or a JSON object.
 
 **Permissions.** `expr` and the `json_index_*` functions need `SELECT` on the table (and `EXECUTE` on the functions).
 The column cannot be masked ([section 2](01-ARCHITECTURE.md)), so a filter or an aggregation cannot probe masked data.
@@ -1971,7 +2006,8 @@ Lucene 9.8, one shared machine):
 | `findAndRerank` (hybrid search) | the sort `$hybrid`, with `hybridLimits` as `candidates` and their sum as `LIMIT` ([section 14.3](07-SEARCH.md)), phase 6: the rows of both sides with their ranks. The reranker stays outside |
 | `includeSimilarity`, `includeScores`, `includeSortVector` | `json_index_similarity(doc)`, `json_index_score(doc)`, and for the ranks `json_index_lexical_rank(doc)`, `json_index_vector_rank(doc)` (section 5.2), phase 6; the sort vector is the one the client sent |
 | document limits | rejected at validation ([section 4.5](02-DOCUMENT-MODEL.md)), with the definitions and the defaults of the Data API but for the size of a document, in bytes, and the limits that only the index has; differences below |
-| external rerankers, projection, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
+| projection | `json_project(doc, '<projection>')` (section 5.2), on the coordinator; differences below. `$similarity` is not part of the document: the client adds it from `json_index_similarity(doc)` |
+| external rerankers, update operators, `findOneAnd*`, `$vectorize` | not index features: coordinator or client |
 
 Differences from the Data API:
 
@@ -2024,6 +2060,15 @@ Differences from the Data API:
   - a table can have several vector indexes, on any paths, each with its own dimension, similarity and options, and a
     vector or hybrid sort names the one it uses; the Data API has one vector per document, `$vector`. A hybrid sort
     takes any analyzed path too.
+- **Projection** (`json_project`, section 5.2)
+  - a path with a segment that starts with `$` after the first one, `a.$b`, or a path below `_id` or a reserved field,
+    `{"$lexical": {"x": 1}}`, is an error; the Data API accepts the first, and the others when nothing else names the
+    field;
+  - an empty segment, as in `a.`, is the name of a member, as in a filter; the Data API refuses it;
+  - the numbers of a `$slice` can be written `2.0`, as the integers of a filter, and one beyond an `int` counts as
+    the nearest `int`; the Data API refuses the first and wraps the second. One of more than 100 characters is an error;
+  - a projection has at most 65,535 bytes;
+  - a missing projection is the one of the Data API for `{}`, which its layer sends: null is an error here.
 - **Values**
   - `_id` is the partition key with its CQL type;
   - numbers are `long` or `double`; the Data API compares exact decimals. Two decimals that differ beyond the
