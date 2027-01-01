@@ -664,11 +664,20 @@ is the same in both modes; the difference is page cache against disk. A store ne
   because jvector keeps its own private), with batch scoring enabled.
 - **Locking.** The code and id files, and those of shared nodes, are mapped, read ahead when the segment is opened, and
   locked with `mlock`, up to `vector_codes_space` for the node (default half of the memory that is not heap; 0 disables
-  locking). When the limit, or the operating system's `RLIMIT_MEMLOCK`, is reached, further files are mapped without a
-  lock: searches still work, may read codes from disk, and an alert is raised. Whenever locked files are released, the
-  unlocked ones are locked, largest first. A compaction needs the codes of its inputs and of its output at once: files
-  that are inputs or the output of a running compaction do not raise the alert. The remedy is more nodes or
+  locking). When the limit is reached, or the operating system does not lock a file, whatever the reason (every result
+  of `tryMlock` other than `LOCKED`, C45 in [section 13](10-PROJECT.md)), the file is mapped without a lock and counted in
+  `VectorCodesUnlockedBytes`: searches still work, may read codes from disk, and an alert is raised. Whenever locked
+  files are released, the unlocked ones are locked, largest first; after `UNSUPPORTED` or `NOT_PERMITTED` the node does
+  not try again until it restarts. A compaction needs the codes of its inputs and of its output at once: files that are
+  inputs or the output of a running compaction do not raise the alert. The remedy is more nodes or
   `traversal_codes: disk`.
+- **How files are locked.** While a range is locked or unlocked, no other thread of the process can map or unmap a file,
+  for instance to open an sstable: 250 to 450 ms for 2 GiB already in the page cache, 14 to 17 ms for 16 MiB. So files
+  are locked and unlocked in pieces of 16 MiB, on a background thread, never on a read thread nor under a lock. When a
+  piece fails, the earlier ones are unlocked and the whole file counts as not locked. Locks are not counted by Linux:
+  each mapping has one owner, which alone locks and unlocks it. The thread holds a reference to the file, which stays
+  mapped until the call returns, and a file is unlocked before it is unmapped, never after: another file may have its
+  address by then.
 - **Record reads.** Graph records are read with **one positional read of the whole record** into a buffer of the search,
   through the index's own jvector `ReaderSupplier`, not through a mapping: a mapping advised for random access faults
   page after page. jvector seeks to the neighbours and to the NVQ vector of a node separately; it is the reader that
