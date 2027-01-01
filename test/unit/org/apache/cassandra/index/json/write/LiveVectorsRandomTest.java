@@ -193,6 +193,8 @@ public class LiveVectorsRandomTest
         boolean isCrashDue;
         /** The indexes whose store has failed since the last crash: it misses what was written after. */
         final Set<Integer> failed = new HashSet<>();
+        /** The indexes whose store can miss what the committed documents name: they are shown again after a crash. */
+        final Set<Integer> incomplete = new HashSet<>();
         int failures;
         int stepsWithFailure;
 
@@ -536,12 +538,12 @@ public class LiveVectorsRandomTest
             applied.putAll(committed);
             shown.clear();
             shown.putAll(committed);
-            Set<Integer> incomplete = new HashSet<>(failed);
+            incomplete.addAll(failed);
             failed.clear();
             stepsWithFailure = 0;
             open();
             isNested = true;
-            for (int index : incomplete)
+            for (int index : Set.copyOf(incomplete))
             {
                 // it can have failed again while it opened
                 if (failed.contains(index))
@@ -549,6 +551,9 @@ public class LiveVectorsRandomTest
                 tester.putBack(index, ofIndex(applied, index));
                 shown.clear();
                 shown.putAll(applied);
+                // what was written while it opened can replace a document before its vector is put back
+                if (applied.equals(committed))
+                    incomplete.remove(index);
             }
             isNested = false;
         }
