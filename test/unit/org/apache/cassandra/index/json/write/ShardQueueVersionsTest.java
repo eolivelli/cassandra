@@ -182,6 +182,13 @@ public class ShardQueueVersionsTest
      * end with the document of what the base table keeps when it merges the same updates: when two of them tie,
      * the refresh entry that the placeholder asks for reads it, as does a refresh entry among them.
      */
+    @Test
+    public void testOrderOfArrivalDoesNotChangeTheDocument() throws Exception
+    {
+        open();
+        checkAllPermutations();
+    }
+
     /** What comes again after the tokens were deleted is older than what was deleted, and no refresh has shown that. */
     @Test
     public void testAnOlderWriteAfterTheTokensWereDeleted() throws IOException
@@ -201,13 +208,6 @@ public class ShardQueueVersionsTest
             drain(10);
             assertThat(storedVersion(1).timestamp()).isEqualTo(10);
         }
-    }
-
-    @Test
-    public void testOrderOfArrivalDoesNotChangeTheDocument() throws Exception
-    {
-        open();
-        checkAllPermutations();
     }
 
     /**
