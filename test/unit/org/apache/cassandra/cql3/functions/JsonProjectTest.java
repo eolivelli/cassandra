@@ -16,10 +16,13 @@
 
 package org.apache.cassandra.cql3.functions;
 
+import java.util.ArrayList;
+import java.util.List;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import com.datastax.driver.core.PreparedStatement;
 import com.datastax.driver.core.ResultSet;
+import com.datastax.driver.core.ResultSetFuture;
 import com.datastax.driver.core.Row;
 import com.datastax.driver.core.SimpleStatement;
 import com.datastax.driver.core.exceptions.InvalidQueryException;
@@ -183,6 +186,36 @@ public class JsonProjectTest extends CQLTester
             count++;
         }
         assertThat(count).isEqualTo(100);
+    }
+
+    @Test
+    public void testConcurrentExecutionsOfOneStatement() throws Throwable
+    {
+        PreparedStatement statement = sessionNet().prepare(formatQuery("SELECT json_project(doc, ?) FROM %s " +
+                                                                       "WHERE k = 1 AND c = 1"));
+        List<ResultSetFuture> results = new ArrayList<>();
+        for (int i = 0; i < 200; i++)
+            results.add(sessionNet().executeAsync(statement.bind(i % 2 == 0 ? "{\"a\": 1}" : "{\"a\": 0}")));
+        for (int i = 0; i < results.size(); i++)
+            assertRowsNet(results.get(i).getUninterruptibly(), row(i % 2 == 0 ? "{\"a\":1.0}" : "{\"b\":[1,2]}"));
+    }
+
+    @Test
+    public void testUserFunctionOfTheSameName() throws Throwable
+    {
+        String function = KEYSPACE + ".json_project";
+        createFunctionOverload(function, "text, text",
+                               "CREATE FUNCTION %s(a text, b text) CALLED ON NULL INPUT RETURNS text LANGUAGE java " +
+                               "AS 'return \"user\";'");
+        String where = " FROM %s WHERE k = 1 AND c = 1";
+        assertInvalid("Ambiguous call to function json_project", "SELECT json_project(doc, '{\"a\": 1}')" + where);
+        assertInvalid("Ambiguous call to function json_project", "SELECT json_project(doc, ?)" + where, "{\"a\": 1}");
+        // the name of the keyspace tells which one
+        assertRowsNet(executeNet("SELECT system.json_project(doc, '{\"a\": 1}'), " + function + "(doc, ?)" + where,
+                                 "{\"a\": 1}"),
+                      row("{\"a\":1.0}", "user"));
+        schemaChange("DROP FUNCTION " + function + "(text, text)");
+        assertRowsNet(executeNet("SELECT json_project(doc, '{\"a\": 1}')" + where), row("{\"a\":1.0}"));
     }
 
     @Test
