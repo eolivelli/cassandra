@@ -301,13 +301,13 @@ never reset it.
 
 | File | Content |
 | :--- | :--- |
-| Manifest | the set of segments with the checksum of each file, the numbers of vectors and of graph nodes, the dimension, the layout of the graph records (the offset of the first, the length of one, how many a page holds), the open logs, the codebooks, each with the kind of its codes, the version of the encoding of that kind and the code size, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient: written to a new file, synced, renamed, directory synced. The two newest are kept |
+| Manifest | the set of segments with the checksum of each file, the numbers of vectors and of graph nodes, the dimension, the layout of the graph records (the offset of the first, the length of one, how many a page holds), the open logs, the codebooks, each with the kind of its codes, the version of the encoding of that kind and the code size, the backfill files with their recorded lengths, the format version of the store, nonce and incarnation, the boot counter, a version number. Self-sufficient. Each version is two files with the same content ("How the files of a store change", below) |
 | Vector log | one file per recent graph: every vector added to it (id, key, token, and the full vector, or the stored one of a vector that comes from a segment or a bulk log), a checksum per record. It is the only place of a store with full vectors, and ends with the freeze |
 | Bulk log | the same records with the **stored vector** in place of the full one, written by builds, relocations and rebuilds; one file holds at most the vectors of a full segment |
 | Graph segment | an immutable jvector graph file (below) and the files by ordinal |
 | By ordinal, per segment, immutable | vector id and a checksum of the stored vector, 12 bytes together, **in two copies**; token; key; and, with `traversal_codes: memory`, the **compressed code**, of the kind of the segment's codebook |
 | Shared nodes, per segment, immutable, only when it has some | the lists of the vectors that share a graph node ("One graph node for vectors that are the same", below) |
-| Codebook | what the training of a kind of code gives, now only a product quantization (`pq`); one file per codebook version, shared by the segments |
+| Codebook | what the training of a kind of code gives, now only a product quantization (`pq`); one per codebook version, in two copies, shared by the segments |
 | Backfill file | for documents that existed before the index: key → (vector id, vector hash, value hash of the row) sorted by token, one file per shard slice scanned, with a fixed-width (token, offset) index searched by interpolation |
 
 - **A store keeps no full copy of the vectors.** The full vector of a document is in its row, and nowhere else once the
@@ -352,12 +352,32 @@ never reset it.
   Lucene side and the journal ([section 19.2](09-OPERATIONS.md)). Both are frozen together, when the whole
   feature is ready for production. Format `1.0` only reserves the fields `_vord:<n>` and `_vvh:<n>` of the documents.
 - Files are always written under a **new name**. jvector's writer does not truncate an existing file and its reader
-  finds the header from the end of the file, so a reused name could open an old graph. When a segment is opened its
-  length, node count and dimension are checked against the manifest; its checksum is checked when it is written, by
-  `nodetool json_index verify`, and when a read of it fails.
+  finds the header from the end of the file, so a reused name could open an old graph. New codes for a segment are
+  written to a file with a later number of its own; the graph file and the number of the segment stay.
 - **The layout of the graph records is in the manifest**, because jvector does not give it. It is derived when the
   segment is written, and checked on the nodes of the first page, the first of the next page and the last one. Each
   record begins with the number of its node, which is compared at every read.
+
+**How the files of a store change.**
+
+- **A version of the manifest is two files.** Both are written and synced under temporary names, both are renamed, then
+  the directory is synced once. At startup the highest version decides: one intact copy of it is enough, and the other
+  is written again from it. When both are damaged the store is failed and **nothing is deleted**. An older version never
+  takes its place: it would bring back vectors without the files that replaced them.
+- **A segment is listed only when it is complete.** It is written, synced, **read back whole** against its checksums,
+  and its code and id files and those of shared nodes are locked or read ahead, before the manifest lists it and a
+  search sees it.
+- **A file is deleted** once a version without it is durable in both copies and nobody has it open. File numbers are
+  never used again. A writer that fails deletes only files that it created and that no manifest ever had; startup
+  deletes the others that are not listed.
+- **The removal of a log names the length that was taken from it**, and is refused when the log is longer, so no vector
+  added meanwhile is lost.
+- **When the write of a manifest fails** before the renames, nothing has changed. After them it is not known which
+  version a restart finds: the files of both stay, and the logs that only one of them has take no vector, until the next
+  change succeeds, be it an empty one. No snapshot is taken meanwhile.
+- **Two background executors.** One locks or reads ahead the files of a store that was opened, which can take minutes.
+  The other unlocks, unmaps and deletes what the last view has released, so that no search waits for it, and it never
+  waits for the first.
 
 **Live set.** One bit per **stored vector**, in memory, addressed by the position of the vector and not by its id: one
 bitmap per segment, by ordinal, freed with the segment; one per recent graph, by position in its log. The size therefore
@@ -376,7 +396,7 @@ The rest of this section applies this rule. A vector goes through these states:
 
 | State | From, until | Bit | A write of the same vector for the key | A freeze, a compaction, the drop of a segment |
 | :--- | :--- | :--- | :--- | :--- |
-| **Waits** | its append, until the first view that shows a document that names it, or until its document was replaced before a view showed it, or was not applied: then it is held | clear, or none yet | keeps the id, which counts as live | keep it |
+| **Waits** | its append, until the first view that shows a document that names it, or until a refresh has passed over its document, which was replaced before, or was not applied: then it is held | clear, or none yet | keeps the id, which counts as live | keep it |
 | **Live** | that view, until the first one where no document names it | set | keeps the id | keep it |
 | **Held** | no document names it any more, or none ever did in a view, but the last commit of its shard can still have one that does (durability rule 2) | clear | takes a new id | keep it |
 | **Dead** | after that commit | clear | takes a new id | leave it out |
@@ -395,6 +415,8 @@ bit is left to change. The deletes by which a split cuts its halves are not dele
 the other half stay live there, so these deletes change no bit and hold nothing. A truncate and a drop end the store
 with its bits.
 
+- **Every id written for a key between two refreshes waits**, and not only the last one: the refresh can show any of
+  these documents. It ends the wait of all but those of documents applied since it started.
 - **A new vector is found at the refresh** that shows its document, about one second after its write, as the document is
   by every other query ([section 6.4](04-WRITE-PATH.md)).
 - **A document without `_vord`** is judged as any other, by the id that it names through the backfill file. It is never
@@ -405,7 +427,8 @@ with its bits.
   nothing new. The range is reported complete only after it.
 - **A shard enters a view with the bits of its documents.** When it was reopened, rebuilt or relocated, or its
   generation switched, the liveness pass of its slice ends first, and its result is published in the swap that brings
-  the reader. At startup the shards do not wait: the vector indexes answer no query until the pass has ended.
+  the reader. At startup the shards do not wait: the vector indexes answer no query until the pass has ended. The
+  refresh of a shard that is in no view changes no bit, which is why this pass is needed.
 - **Where a view departs from the rule**, a report or a check of the row covers it:
   - a document can name a vector that is still in a bulk log, or that the store does not have: the range is then
     reported not indexed or incomplete for this vector index;
@@ -454,7 +477,8 @@ the startup pass ends.
   vectors are searched with their documents.
 - A pass on a running node removes from the set the ids that it finds named, and adds the unnamed ids of the slice that
   are in bulk logs.
-- The test "its id is live" of the write table (below) consults the set for an id whose bit does not exist yet.
+- The test "the store has its vector" of the write table (below) consults the set for an id of a bulk log: one that was
+  set aside does not count.
 
 #### The view of a data directory
 
@@ -475,8 +499,9 @@ a new generation). The swaps of a directory exclude each other through one lock,
 and never during a refresh or a merge.
 
 **The refresh of a shard.** A key enters the map after its document is applied, so that the refresh that takes it out
-shows the document. A batch therefore also makes its keys and their ids known, apart from the map, **before** it is
-applied: otherwise the new reader could show a document of which the refresh knows nothing.
+shows the document. A batch therefore also makes its keys and their ids known, apart from the map, **before its first
+append to a log**: otherwise the new reader could show a document of which the refresh knows nothing, and a freeze could
+leave out a vector that is in the log and whose document is not applied yet.
 
 1. Swap the maps of the recently written keys ([section 6.3](04-WRITE-PATH.md)), and take the token ranges deleted since
    the last refresh, each with the highest id allocated when it was deleted. The maps hold, for each key, the new vector
@@ -488,11 +513,12 @@ applied: otherwise the new reader could show a document of which the refresh kno
    id that the document of the new reader names. This id gets the bit, and the old one loses it, also when the document
    is that of a write between two others. At 10,000 writes per second and a refresh of 16 ms they are about 160 lookups
    (calculated), of 8 µs each in a shard of 300,000 documents (prototype 7.12).
-4. Take the lock. Clear the bits of the ids in the token ranges of step 1, up to the highest id of each, found by the
-   token files of the segments and of the recent log. Then clear each old id that differs from the new one, set the new
-   ones, derive the node bits, and publish the reader with the new version of each live set. From here on the old id of
-   each key in the current map is the one that its document names in the new view, whatever was put while the refresh
-   ran.
+4. Find the places of these ids, and those of the vectors in the token ranges of step 1, up to the highest id of each,
+   by the token files of the segments and of the recent log. This is done **outside the lock**, and again under it only
+   when a set of files was published meanwhile. Then take the lock. Clear the bits of the ranges, then each old id that
+   differs from the new one, set the new ones, derive the node bits, and publish the reader with the new version of each
+   live set. From here on the old id of each key in the current map is the one that its document names in the new view,
+   whatever was put while the refresh ran.
 5. Drop the older of the two maps, then report the writes as visible to the statements that wait for them (`"refresh":
    "wait_for"`). A key is thus in a map until a view shows its document.
 
@@ -727,11 +753,12 @@ against disk. A store never has both.
   `traversal_codes: disk`.
 - **How files are locked.** While a range is locked or unlocked, no other thread of the process can map or unmap a file,
   for instance to open an sstable: 250 to 450 ms for 2 GiB already in the page cache, 14 to 17 ms for 16 MiB. So files
-  are locked and unlocked in pieces of 16 MiB, on a background thread, never on a read thread nor under a lock. When a
-  piece fails, the earlier ones are unlocked and the whole file counts as not locked. Locks are not counted by Linux:
-  each mapping has one owner, which alone locks and unlocks it. The thread holds a reference to the file, which stays
-  mapped until the call returns, and a file is unlocked before it is unmapped, never after: another file may have its
-  address by then.
+  are locked and unlocked in pieces of 16 MiB, on a background thread, never on a read thread nor under a lock. The
+  space for the whole file is reserved in `vector_codes_space` before the first piece. When a piece fails, the earlier
+  ones are unlocked: a file is locked whole or not at all, and one that is not locked is read ahead. Locks are not
+  counted by Linux: each mapping has one owner, which alone locks and unlocks it. The thread holds a reference to the
+  file, which stays mapped until the call returns, and a file is unlocked before it is unmapped, never after: another
+  file may have its address by then.
 - **Record reads.** Graph records are read with **one positional read of the whole record** into a buffer of the search,
   through the index's own jvector `ReaderSupplier`, not through a mapping: a mapping advised for random access faults
   page after page. jvector seeks to the neighbours and to the NVQ vector of a node separately; it is the reader that
@@ -803,14 +830,14 @@ built.
 
 | Case | Lucene document | Vector store |
 | :--- | :--- | :--- |
-| Same hash as the stored document, **and its id is live** | rewritten with the same vector id | nothing |
-| New or changed vector; or same hash but the id is not live | new vector id | append to the log and to the insert queue; the old id stops being live |
+| Same hash as the stored document, **and the store has the vector of its id** | rewritten with the same vector id | nothing |
+| New or changed vector; or same hash but the store does not have the vector | new vector id | append to the log and to the insert queue; the old id stops being live |
 | Vector removed | "no vector" | the old id stops being live |
 | Document turned into a placeholder ([section 6.5](04-WRITE-PATH.md)) | keeps `_vord` and `_vvh` | nothing: the id stays live, and a refresh that finds the same vector costs nothing. When the document predates the index, they are taken from the backfill file; without a valid entry there, the placeholder carries "no vector" when the backfill is complete, and no field while it runs, because the scan may not have reached the key. A placeholder of a key that had no document carries "no vector" |
 | Row deleted, expired document turned into a tombstone ([section 8.1](04-WRITE-PATH.md)): the document is a tombstone | "no vector" | the old id stops being live |
 | Document without usable content: not valid JSON, rejected, or not parsed because it is over `max_document_bytes` or `max_parsed_values`. One that is "cut at the root" because of its many cuts was parsed: its vector is taken as usual | "no vector" | the old id stops being live |
 | Document purged ([section 8.1](04-WRITE-PATH.md)) | deleted by query | nothing for a tombstone, which names no id. An expired document that is deleted before it became a tombstone gives its id to the next refresh, as a written key does |
-| Cleanup of a range | deleted by query, and the entries of the maps removed | the range is given to the refresh that follows behind the same barrier: every id with a token in it stops being live, those that waited included |
+| Cleanup of a range | deleted by query, and the entries of the maps removed | the range is given to the refresh that follows behind the same barrier: every id with a token in it stops being live, those that waited included. The tokens are first cut to the slice of the shard, since the store has vectors of other shards too |
 | Truncate | everything deleted | step 4 of the truncate in [section 12](05-BUILDS-LIFECYCLE.md): a barrier empties the insert queues, freezes and compactions are cancelled, an empty manifest is written, and the files are deleted only after **every** shard has committed. A crash in between repeats the step from the truncate marker |
 
 - **Every document written while a vector index exists carries `_vord:<n>`**: an id, or -1 for "no vector". This
@@ -825,11 +852,16 @@ built.
   doc values or, when it predates the index, from the backfill file (two or three probes). For the bits it is the id
   that is live in the last view; the list of durability rule 2 gets every id that a document stops naming, those between
   two refreshes too.
-- **Order.** Append to the log, then insert queue, then the keys of the batch made known to a refresh, then the Lucene
-  update, then the map. "Stops being live" in the table means: at the refresh that shows the change, in the version that
-  sets the new bit. Before it a search finds the old vector, and the replica reads the row again, since its key was
-  written meanwhile; after it, the new one. No search finds both or neither because of a refresh.
-- **An id that waits** counts as live in the table, so the same vector written twice within a second is stored once.
+- **Order.** The keys of the batch and their ids made known to refreshes and freezes, then the append to the log, then
+  the insert queue, then the Lucene update, then the map. "Stops being live" in the table means: at the refresh that
+  shows the change, in the version that sets the new bit. Before it a search finds the old vector, and the replica reads
+  the row again, since its key was written meanwhile; after it, the new one. No search finds both or neither because of
+  a refresh.
+- **The question is whether the store has the vector, not whether its bit is set.** The bit of an id that waits, that is
+  in a bulk log, or that the startup pass has not reached is clear, and the document names it all the same. So the same
+  vector written twice within a second is stored once.
+- **After a cleanup** the version lookup takes the keys of its tokens as absent until a refresh shows the deletion. A
+  row that comes back before that gets a new id: its old one is below the highest id of the range, and loses its bit.
 - **A generation being built takes its ids from the serving one**: the entry's, or, for a scanned row, the id in the
   serving document or the backfill file. An entry with the same version but another vector id than the building
   document's rewrites that document. Only the serving generation changes the live set.
@@ -914,13 +946,18 @@ store plus one bulk log per segment being built: 6.5 GB for 3.9 million vectors 
   restart keeps them, and does so before the `built` record of the range is written: the pending set of the journal
   then no longer has the range, and the manifest does. The document index answers queries that do not use the vector
   index as soon as its own part is built.
-- Live insertion has priority over freezes, freezes over compaction, and builds have the guaranteed `build_share`.
+- **Order of the work, when one thread is left**: insertions into a graph that is being frozen, whose heap comes back
+  after it; then the steps of freezes, which leave one of several threads to insertions; then insertions into the graph
+  that takes writes; then compaction. Builds have the guaranteed `build_share`.
 
 **Freeze.** When the recent graphs of the node together pass half of `vector_recent_space`, the largest one is frozen:
 its log is synced, a new log and a new recent graph take its place, its queued vectors are inserted, the graph is
 written as a segment, the manifest is written, the segment replaces the graph for new searches, the log file is deleted,
 and the heap is freed when the last view with the graph is released. Until then the graph counts in the space. If the
-other half fills before that, insertion pauses and the queues fill. There is no minimum size: a 31 GB heap has room for
+other half fills before that, insertion pauses and the queues fill. **Vectors left out are not taken from the graph that
+searches use**, which old views still walk: the freeze saves it, reads it back as a second graph, and removes them
+there. That is about 0.5 KB of heap for each vector while it ends, 40 MB for 78,000 (calculated), beside
+`vector_recent_space`. When nothing is left out there is no copy. There is no minimum size: a 31 GB heap has room for
 about 157,000 vectors of 1,536 dimensions, so a freeze holds about 78,000 with one store and a quarter of that with
 four.
 
@@ -929,10 +966,11 @@ four.
 The Lucene documents are the authority on what is live; the store is the authority on what a vector id contains.
 Neither commit names the other. **One ordering holds for every shard, of every generation, however they commit:**
 
-1. **Vectors before documents.** A shard commits only after the log records its documents name are synced: it syncs
-   every listed log of the stores of its directory that has unsynced records, bulk logs included, then Lucene commits.
-   A log that is replaced by a new one is synced before the new one takes records. The shards that commit in a flush
-   share one sync per log.
+1. **Vectors before documents.** A commit of a shard becomes durable only after the log records that its documents name.
+   Lucene first fixes the documents of the commit (`prepareCommit`), then every listed log of the stores of its
+   directory that has unsynced records is synced, bulk logs included, then the commit is made durable (`commit`). A sync
+   before the first step would miss the vector of a document applied between the two. A log that is replaced by a new
+   one is synced before the new one takes records. The shards that commit in a flush share one sync per log.
 2. **Documents before removal.** When a document stops naming an id, the shard holds the id in a list until a commit of
    the shard includes that change (Lucene returns the sequence number of an update and of a commit). A freeze or a
    compaction **may leave out** a vector only if, when it started, the vector was dead: not live, waiting for no
@@ -953,10 +991,8 @@ Neither commit names the other. **One ordering holds for every shard, of every g
      commit. **A relocation** holds the slice in the target store (below).
    - The price is space that comes back later. Vectors that are held do not count in the dead fractions that start a
      compaction, or it would start again and again for nothing.
-3. **The manifest stands alone.** It is written when the set of files changes (freeze, bulk segment, compaction, end
-   of a backfill window), never at a shard commit. A log is listed before the first record is appended to it. A file
-   is deleted when a durable manifest no longer lists it and no search or snapshot holds it. Startup opens the newest
-   valid manifest and deletes the files it does not list.
+3. **The manifest stands alone.** It is written when the set of files changes (freeze, bulk segment, compaction, end of
+   a backfill window), never at a shard commit. A log is listed before the first record is appended to it.
 
 **Liveness pass.** For a slice of the ring: of the vectors present in the store, those named by a document of the
 serving generation are live, the others are not. An id is live only in the store of the data directory of the shard that
@@ -975,7 +1011,7 @@ Ids of the slice of an unreadable shard stay live until that shard is rebuilt. W
 indexes are not queryable; commit log replay goes on: its ids carry the new boot counter, the pass does not look at
 them, and the refreshes set their bits. An older id that replay replaces meanwhile is set aside and cleared when the
 pass ends, although the commit that the pass reads still names it. Until the pass has reached an older id, a write
-treats it as live when the store has it: a committed document names it. No compaction starts before the startup pass has
+keeps it when the store has it: a committed document names it. No compaction starts before the startup pass has
 ended, no segment is dropped as dead, and a freeze meanwhile leaves out nothing.
 
 **A document that names an id the store does not have** is the other result of the pass. Its vector is **added again
@@ -994,9 +1030,13 @@ million is 2.4% of every slice: 2.9 million point reads, not a read of the table
 complete replica is left. On a node with fewer than about 30 million vectors a lost full segment is over the limit: its
 slices are not indexed for this vector index until a scan has ended. This is a price of large segments.
 
-At startup the logs are replayed: a torn tail is cut (no committed document names it), and ids that are in a listed
-segment or not live are skipped. Replayed vectors are scored by brute force while the recent graph is rebuilt in the
-background, up to `vector_insert_queue` of them; until fewer remain the ranges are reported incomplete.
+At startup the logs are replayed. Behind a damaged record the next intact one is searched, so a damaged place costs only
+its own records, which are counted and logged; the liveness pass finds their vectors absent. Only what follows the last
+intact record is cut: what a crash left there was never synced, so no committed document names it. Complete records
+there that are damaged are counted too, since a disk can have done it. Ids that are in a listed segment or not live are
+skipped. Replayed vectors are scored by brute force while the recent graph is rebuilt in the background, up to
+`vector_insert_queue` of them; until fewer remain the ranges are reported incomplete. They count in the insert queue: a
+store that has more of them than its limit takes no write until half of the limit is left.
 
 | Crash | What startup finds |
 | :--- | :--- |
@@ -1015,6 +1055,17 @@ background, up to `vector_insert_queue` of them; until fewer remain the ranges a
 **Failures.** Every stored vector has its checksum in a file of its own, and is checked whenever
 it is copied, so a damaged one never spreads to another segment.
 
+**When damage is seen:**
+
+- **When a store is opened**: lengths, headers, the node count, dimension and layout of the graph, and the checksums of
+  the ids, of the shared nodes and of the header of the graph.
+- **When a file is used**: a record that is not that of its node fails the read, and a damaged stored vector is found by
+  its checksum when it is copied.
+- **Only by `nodetool json_index verify`**: codes, tokens, keys and neighbours. A full read of every segment at each
+  start would be about 10 GB for each full one of 1,536 dimensions. Until somebody runs it, such damage can make a
+  search miss rows, and no search reports it. A wrong row is not returned: the coordinator reads each one and computes
+  its similarity again.
+
 | Damaged | What is done | Searched meanwhile |
 | :--- | :--- | :--- |
 | Codes | written again from the stored vectors, as the same file; the graph is kept. Minutes | no, the ranges are incomplete for this vector index |
@@ -1024,11 +1075,15 @@ it is copied, so a damaged one never spreads to another segment.
 | The file of shared nodes; the neighbours, when the stored vectors are good; the first node of the walks; more than 10,000 stored vectors of a segment, a constant | the segment is built again from its good stored vectors, the others as above | no, as for the codes |
 | Both copies of the ids or checksums, or the whole graph file | dropped from the manifest. The liveness pass, which starts at once, finds the vectors to add again from the rows | the segment is gone; the absent vectors decide the report, as above |
 
+**A file that cannot be read is not a damaged one.** It stays in the manifest, its ranges are incomplete for this vector
+index, and the store tries it again; a log is then replayed from its start. Of what is found at the opening, only the
+directory and the manifest fail the whole store.
+
 The records are read at the places that the manifest gives, and not through the header of the graph file. A store that
-is missing, cannot be opened, or whose log cannot be synced is **failed**: its ranges are not indexed for this vector
-index only, a new incarnation is created empty and takes the live writes, and the rebuild is the same operation on every
-document of its slices: those that name an id are added again under it, and the ones that predate the index follow the
-creation scan. The document index, the shard commits and the other vector indexes are not affected.
+is missing, cannot be opened, or whose log cannot be written or synced, is **failed**: its ranges are not indexed for
+this vector index only, a new incarnation is created empty and takes the live writes, and the rebuild is the same
+operation on every document of its slices: those that name an id are added again under it, and the ones that predate the
+index follow the creation scan. The document index, the shard commits and the other vector indexes are not affected.
 
 **A failed shard** that is rebuilt from an empty Lucene index has lost the ids of its keys: its vectors are added
 under new ids by the bulk path, and the liveness pass of its slice removes the old ones.
@@ -1051,10 +1106,10 @@ under new ids by the bulk path, and the liveness pass of its slice removes the o
    longer has it. Then run the pass on the source, whose copies are dead, end the held range and release the barrier.
    Until the source has its new view, a search that began before the switch finds the shard and its vectors there.
 
-**Snapshots** ([section 12](05-BUILDS-LIFECYCLE.md)): hold the store's current set of files and block the publication
-of a manifest; pin the shard commits; sync the logs; link the files of the set, logs included; release. Every id named
-by a pinned commit is then in the linked files. Records appended to a linked log afterwards are named by no document
-of the snapshot.
+**Snapshots** ([section 12](05-BUILDS-LIFECYCLE.md)): hold the store's current set of files and block the publication of
+a manifest; pin the shard commits; sync the logs; link the files of the set, and take each log up to its synced length;
+release. Every id named by a pinned commit is then in the linked files. Records appended to a linked log afterwards are
+named by no document of the snapshot.
 
 #### Creating, dropping, joining
 
@@ -1533,8 +1588,8 @@ version shipped; nothing of it has been run but where the table says so:
 | Codes of segments | mapped, locked | 384 | it did: scored from a small copy (run in prototype 7.12) | done |
 | Stored vectors, graph records | file, read into direct buffers | 2,048 | it did | done |
 | Ids, tokens, keys, lists of shared nodes | mapped; ids and lists locked | 50 | it did | done |
-| **Vectors of the recent graph** | heap | 6,144 | yes. On JDK 22 jvector has an experimental interface that scores a vector at an address, in any byte order and without an alignment; without it each score copies the vector first | **now**, to a native buffer that is filled when the vector is appended, when row 11.4 of the [plan](IMPLEMENTATION-PLAN.md) has shown that it scores right and not slower. Else they stay on heap, in the budget as today |
-| Stored vectors of the recent graph | new, native buffer | 1,568 | yes: the index scores them itself | **now** |
+| Vectors of the recent graph | heap | 6,144 | not built. On JDK 22 jvector has an experimental interface that scores a vector at an address. It needs native memory with an owner, a limit and its own errors, and has not been run here | later, by the table below |
+| Stored vectors of the recent graph | new, direct buffers | 1,568 | yes: the index scores them itself | **now**, with row 11.3b of the [plan](IMPLEMENTATION-PLAN.md) |
 | Codes of a graph under construction | heap, in pieces of at most 1 MB | 384 | only with a score function of the index for the construction, as jvector's takes its own heap object. Its speed is not known | later |
 | Graph under construction, and that of the recent vectors | heap | 387 measured, 25 more for the maps of the groups | no: neighbours are Java objects behind a class that jvector does not publish. It needs a change in jvector | later |
 | Live set, node bits | heap | 1 bit each | yes | no: too small |
@@ -1553,17 +1608,17 @@ array cannot.
 - **Never from a mapped file.** A vector is scored in place only from memory that cannot fail a read. When a page of a
   mapped file cannot be read, the operating system stops a process that reads it from native code; so a bad disk would
   stop the node, where it must fail one store.
-- **A limit**: `vector_native_space`, 1/16 of the heap by default, 1.9 GB of 31. It holds the vectors of the recent
-  graphs, 7.7 KB each in both forms, at most 1.2 GB for 157,000, the records that searches keep and the buffers of
-  freezes and compactions. A search that gets no room in time answers `INDEX_OVERLOADED`; a compaction waits, and so
-  does an insertion, whose vector stays in the queue. Mapped files are not in it.
-- **Metrics**: `VectorNativeBytes`. `VectorCodesUnlockedBytes` stays.
+- **No limit of its own.** What is outside the heap now follows other limits: the stored vectors of the recent graphs
+  take at most a quarter of `vector_recent_space` more, 0.25 GB for 157,000 vectors, and the records that searches keep
+  20 to 72 MB with 64 search threads. So there is no setting. The metric `VectorNativeBytes` counts both;
+  `VectorCodesUnlockedBytes` stays. The first large structure that leaves the heap brings a limit with it.
 
 **Later, when a measurement asks for it.** Row 11.13 measures the heap in use and the pauses of the garbage collector
 while a full segment is built and while the recent graph is full, on JDK 22:
 
 | Measured | Then |
 | :--- | :--- |
+| The full recent graph makes pauses over 200 ms more frequent, or its heap makes the freezes too small | first a lower `vector_recent_space`, for the pauses. Then its vectors in native memory, by jvector's interface for vectors in place, on JDK 22 only: 0.5 KB of heap is left for each. Scores must be equal, and an insertion and a search not slower; a limit, and insertions that wait for it, come with this step |
 | A compaction of a full segment makes pauses over 200 ms more frequent, or keeps the heap above 85% | first a lower `vector_compaction_space`. Then the codes of the construction outside the heap: with the same budget a segment could hold 7.6 million vectors |
 | Segments of 20 million or more are needed, as for 5 billion vectors | the neighbours outside the heap too: a change in jvector, or its compactor with budgets that can be set, and a format that gives it what it needs |
 
@@ -1573,7 +1628,8 @@ Everything the vector stores keep on heap, with a 31 GB heap and vectors of 1,53
 
 | On heap | Bounded by | Size |
 | :--- | :--- | :--- |
-| Recent graphs, including a frozen one until its segment has replaced it **and** the last view with it is released: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector; the map from hash to node. 0.5 KB with the vectors in native memory, above; the size of a freeze stays what it is with 6.6 KB, since the native memory is then the limit. A vector that shares a node takes its id, token, key, bit and places in the maps and the list: about 0.2 KB (calculated) | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
+| Recent graphs, including a frozen one until its segment has replaced it **and** the last view with it is released: raw vectors and graph nodes, id, key, live bit and the map from id to position of each vector, 6.6 KB per vector; the map from hash to node. A vector that shares a node takes its id, token, key, bit and places in the maps and the list: about 0.2 KB (calculated) | `vector_recent_space`, 1/32 of the heap, all stores of all vector indexes | 1 GB: 157,000 vectors |
+| The copy of a graph at the end of a freeze that leaves vectors out | one freeze at a time for each store; not counted in `vector_recent_space` | 40 MB for 78,000 vectors (calculated) |
 | Insert queues: a log position per vector, 32 bytes | `vector_insert_queue` per store; counted in `vector_recent_space` | 160 KB per store |
 | Bulk path | nothing per queued vector: the log is a file | |
 | Graph construction for compaction and bulk segments: graph, codes and id order of the output | `vector_compaction_space`, 1/8 of the heap; a task that does not fit waits | 3.9 GB: 2.9 GB for one full segment, and the reserve for small ones. Used only while they run |
