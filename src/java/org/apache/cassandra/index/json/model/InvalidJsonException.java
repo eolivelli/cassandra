@@ -17,8 +17,8 @@
 package org.apache.cassandra.index.json.model;
 
 /**
- * A text that is not a valid JSON document, or a document that the index does not accept. The message never quotes the
- * values of the document.
+ * A text that is not a valid JSON document, or a document or a projection that the index does not accept. The message
+ * never quotes the values of the text.
  */
 public class InvalidJsonException extends Exception
 {

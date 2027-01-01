@@ -150,7 +150,11 @@ public final class DocumentParser
         return parse(decode(utf8), maxNumberLength, maxParsedValues, indexedPaths, false);
     }
 
-    private static CharBuffer decode(ByteBuffer utf8) throws InvalidJsonException
+    /**
+     * @param utf8 its position is not changed
+     * @return the whole text, backed by an array
+     */
+    static CharBuffer decode(ByteBuffer utf8) throws InvalidJsonException
     {
         try
         {
@@ -225,7 +229,7 @@ public final class DocumentParser
     /**
      * The messages of Jackson quote the text, so only the position is kept.
      */
-    private static InvalidJsonException invalid(IOException e)
+    static InvalidJsonException invalid(IOException e)
     {
         if (e instanceof StreamConstraintsException)
             return new InvalidJsonException("The JSON has more than " + MAX_NESTING + " nested levels");
@@ -239,9 +243,9 @@ public final class DocumentParser
 
     private ParsedDocument parse() throws IOException, InvalidJsonException
     {
-        startRoot();
+        startRoot(parser);
         ObjectValue root = parseRoot();
-        endRoot();
+        endRoot(parser);
         return new ParsedDocument(root, duplicateMember, loneSurrogate);
     }
 
@@ -250,7 +254,7 @@ public final class DocumentParser
      */
     private void check() throws IOException, InvalidJsonException
     {
-        startRoot();
+        startRoot(parser);
         for (int depth = 1; depth > 0; )
         {
             JsonToken token = parser.nextToken();
@@ -263,10 +267,10 @@ public final class DocumentParser
             else if (token.isStructEnd())
                 depth--;
         }
-        endRoot();
+        endRoot(parser);
     }
 
-    private void startRoot() throws IOException, InvalidJsonException
+    static void startRoot(JsonParser parser) throws IOException, InvalidJsonException
     {
         JsonToken first = parser.nextToken();
         if (first == null)
@@ -275,7 +279,7 @@ public final class DocumentParser
             throw new InvalidJsonException("The root of the JSON is not an object");
     }
 
-    private void endRoot() throws IOException, InvalidJsonException
+    static void endRoot(JsonParser parser) throws IOException, InvalidJsonException
     {
         if (parser.nextToken() != null)
             throw new InvalidJsonException("The JSON is followed by more text");
