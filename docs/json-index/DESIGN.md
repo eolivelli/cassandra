@@ -429,15 +429,15 @@ A few mechanisms carry most of the design; each is defined once and used in seve
   - the write cost goal, one fifth of the throughput without the index ([section 6.7](04-WRITE-PATH.md)), which is the
     gate of phase 1, and the default of `indexer_threads`, half of the cores ([section 20](09-OPERATIONS.md));
   - for vectors, as targets and not promises, a recall of 0.95, 0.90 with a filter, with 2 million vectors in a segment,
-    and 8 million in one run, and a 99th percentile under 100 ms at `LIMIT 10` on 125 million vectors per node, without
-    a filter and at half of the maximum query rate: about 65 queries per second per rack on 24 nodes ([section
-    14.2](07-SEARCH.md));
+    at the size of a full one, 3.9 to 6.1 million by default, and 8 million in one run with `vector_compaction_space` at
+    1/4, and a 99th percentile under 100 ms at `LIMIT 10` on 125 million vectors per node, without a filter and at half
+    of the maximum query rate: about 65 queries per second per rack on 24 nodes ([section 14.2](07-SEARCH.md));
   - for other workloads, at most 3% of regression at each milestone, or the spread between runs when that is larger
     ([section 16](10-PROJECT.md)).
-- **Vectors, large segments and no full copy**: the recall of a segment of 8 million vectors, and of graphs built
-  several times from the stored vectors, is not measured; it is before the formats are frozen. With a vector index the
-  heap budgets, the memtables, the reader state and the requests of Cassandra take up to 89% of a 31 GB heap, all at
-  their limits ([section 20](09-OPERATIONS.md)).
+- **Vectors, large segments and no full copy**: the recall of a full segment, 3.9 to 6.1 million vectors by default, of
+  one of 8 million, and of graphs built several times from the stored vectors, is not measured; it is before the formats
+  are frozen. With a vector index the heap budgets, the memtables, the reader state and the requests of Cassandra take
+  up to 89% of a 31 GB heap, all at their limits ([section 20](09-OPERATIONS.md)).
 - **Vector phase**: when a build ends with fewer vectors on a node than the training size of the codebook (64,000), how
   bulk logs larger than one freeze are converted is not defined yet ([section 14.2](07-SEARCH.md)).
 - **High-risk changes in shared code** ([section 13](10-PROJECT.md)): the commit hook on the path of every flush and

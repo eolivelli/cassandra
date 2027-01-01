@@ -390,7 +390,7 @@ becomes a setting; adding one is not a change of format unless the last row name
 | Search protocol ([10.4](06-READ-PATH.md)) | 1.5 × the share with a floor of 32 entries, growth by 4; a term walk is abandoned at 4 × its estimate; 1,000 keys per stale-keys message; half of `search_merge_space` for the entries out of place of a sort; 1 KiB as the row size assumed by a coordinator without data of the table |
 | Remembered ranges ([10.6](06-READ-PATH.md)) | 10,000 per table |
 | Index options ([5.1](03-CQL.md)) | 64 sort paths per table: the bounds of `parse_space` were compared with documents of at most 64 sort paths ([6.3](04-WRITE-PATH.md)) |
-| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; reads of records for shared nodes in groups of 16; a freeze at 500,000 vectors in the log, or a quarter of a full segment when that is less; a scan of codes in parts of 1 million; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K; pages of 512 bytes in the versions of the live set; 1/64 of `vector_recent_space` for the ids replaced since the last commit; places for the views kept for the continuations of sorts by score: twice the sets of views used in the busiest of the last ten seconds, from 64 to 256, each until its statement ends; a similarity of 0.995 on the scale (1 + cosine) / 2, a cosine of 0.99, for two vectors of one code to share a graph node, and at most 8 nodes of its code that a vector is compared with;  a quarter of the cores, at least one, for the scans after stopped walks, in which a vector read from disk counts as 80 codes; 1,000 visits of each segment that the budget of the request does not count (these three chosen, not measured); 16 runs of a shared node searched for a token during a walk |
+| Vector stores ([14.2](07-SEARCH.md)) | compaction tiers of 4, segments 75% full; reads of records for shared nodes in groups of 16; a freeze at 500,000 vectors in the log, or a quarter of a full segment when that is less; a scan of codes in parts of 1 million; a pooled searcher is dropped above 1 MiB; runs of 2 million ids in filters and liveness passes; 1 million ids set aside per store; graph records kept per segment search, 1.25 × the beam; a bitmap instead of a list of ordinals above 1 match in 32; codebooks trained again at ten times the size; a search repeated with 4 times the K; pages of 512 bytes in the versions of the live set; 1/64 of `vector_recent_space` for the ids replaced since the last commit; places for the views kept for the continuations of sorts by score: twice the sets of views used in the busiest of the last ten seconds, from 64 to 256, each until its statement ends; a similarity of 0.995 on the scale (1 + cosine) / 2, a cosine of 0.99, for two vectors of one code to share a graph node, and at most 8 nodes of its code that a vector is compared with; a quarter of the cores, at least one, for the scans after stopped walks, in which a vector read from disk counts as 80 codes; 1,000 visits of each segment that the budget of the request does not count (these three chosen, not measured); 16 runs of a shared node searched for a token during a walk |
 | Hybrid sort ([14.3](07-SEARCH.md)) | 50 candidates for each side by default; 60 in the fused value `1 / (60 + rank)` |
 | JSON ([4.3, 4.5](02-DOCUMENT-MODEL.md)) | 100 `_trunc` terms per document from the limits, besides one per path index; 1,000 levels of nesting in any JSON the index reads |
 | Part of the format ([4.7](02-DOCUMENT-MODEL.md), [5.5](03-CQL.md)) | the position gap of 100 between the elements of an analyzed array; the 8,192 bytes beyond which an analyzed token is dropped; the 255 characters beyond which a word is not stemmed; the 64 bytes up to which `_exists`, `_null` and `_trunc` hold the path |
@@ -419,17 +419,19 @@ becomes a setting; adding one is not a change of format unless the last row name
 - **`vector_compaction_space` at 1/4 does not fit with the other defaults**: the last row would be 104%, and 101% of 31
   GB. It fits with smaller memtables, or on a node whose reader state stays small, which has few documents beside its
   vectors. It is measured on neither; row 11.13 of the [plan](IMPLEMENTATION-PLAN.md) measures both values.
-- Outside the budgets: reader state, live-document bitsets and the positions of the tombstones that the merge policy
-  keeps, up to 1 bit per document, 125 MB per billion documents ([section 6.7](04-WRITE-PATH.md)), up to about 3 GB on
-  the largest reference node while it builds a generation ([section 18.1](08-SCALABILITY.md)). When merges fall behind
-  the effective backlog limit keeps the reader state within 1/8 of the heap, 0.5 GB of 4 and 3.9 GB of 31, unless not
-  even its floor of 10 fits; the parsed trees and the descriptions of the indexer threads, at most `parse_space`, 2.9%
-  of the heap, unless one document takes more (0.46 GB with the limits at their maximum), and as much again for the
-  trees of validation; the trees of the matchers on the read stage, one document at a time per read thread, which take
-  no permit: about 1.1 GB for 32 read threads that all read the worst accepted documents with the limits at their
-  defaults, at most 4.7 GB, the bound of their trees, with the limits at their maximum; the live set of the vector
-  stores, one bit per stored vector, or up to two when vectors share graph nodes (20 to 40 MB for 125 million, [section
-  14.2](07-SEARCH.md)); and Cassandra's own requests in flight (10%) and repair sessions (up to 6%).
+- Outside the budgets: reader state, counted in the table at its limit; live-document bitsets and the positions of the
+  tombstones that the merge policy keeps, up to 1 bit per document, 125 MB per billion documents ([section
+  6.7](04-WRITE-PATH.md)), up to about 3 GB on the largest reference node while it builds a generation ([section
+  18.1](08-SCALABILITY.md)). When merges fall behind the effective backlog limit keeps the reader state within 1/8 of
+  the heap, 0.5 GB of 4 and 3.9 GB of 31, unless not even its floor of 10 fits; the parsed trees and the descriptions of
+  the indexer threads, at most `parse_space`, 2.9% of the heap, unless one document takes more (0.46 GB with the limits
+  at their maximum), and as much again for the trees of validation; the trees of the matchers on the read stage, one
+  document at a time per read thread, which take no permit: about 1.1 GB for 32 read threads that all read the worst
+  accepted documents with the limits at their defaults, at most 4.7 GB, the bound of their trees, with the limits at
+  their maximum; the live set of the vector stores, one bit per stored vector, or up to two when vectors share graph
+  nodes (20 to 40 MB for 125 million, [section 14.2](07-SEARCH.md)); the copy of a graph at the end of a freeze that
+  leaves vectors out, 40 to 125 MB, one at a time for each store; and Cassandra's own requests in flight (10%) and
+  repair sessions (up to 6%).
 - **A startup check** adds the budgets, the memtables, the **limit** of the reader state, which is low at the start and
   grows later, and a tenth of the heap for Cassandra's requests, and logs the sum. It warns above 93% of the heap, just
   over the defaults with a vector index, and names the settings that take most; above 100% it logs an error. It also
