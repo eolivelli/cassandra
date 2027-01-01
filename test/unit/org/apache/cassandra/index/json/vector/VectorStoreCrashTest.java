@@ -23,12 +23,16 @@ import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
+import java.util.TreeMap;
 import java.util.TreeSet;
 import java.util.stream.Collectors;
 import java.util.stream.Stream;
 
+import com.google.common.hash.Hashing;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
 import org.junit.Rule;
@@ -89,6 +93,8 @@ public class VectorStoreCrashTest
     private final Map<Long, Integer> synced = new HashMap<>();
     private boolean isChecking;
     private int images;
+    /** The images that were opened, with what they could be. */
+    private final Set<String> checked = new HashSet<>();
 
     @BeforeClass
     public static void setProperties()
@@ -189,6 +195,7 @@ public class VectorStoreCrashTest
             empty[0].close();
         }
         assertThat(images).isGreaterThan(500);
+        assertThat(checked).hasSizeGreaterThan(150);
     }
 
     @Test
@@ -226,6 +233,7 @@ public class VectorStoreCrashTest
             open(2).close();
         }
         assertThat(images).isGreaterThan(200);
+        assertThat(checked).hasSizeGreaterThan(50);
     }
 
     /** The name of the new version is not known to be durable: a later change, or the next process, ends the doubt. */
@@ -270,6 +278,7 @@ public class VectorStoreCrashTest
             reopened[0].close();
         }
         assertThat(images).isGreaterThan(500);
+        assertThat(checked).hasSizeGreaterThan(150);
     }
 
     private void failHalfWay(String after, VectorStoreFiles.Change change)
@@ -298,6 +307,12 @@ public class VectorStoreCrashTest
     private void check(Map<Path, byte[]> files, String crash) throws IOException
     {
         images++;
+        // a read leaves the image of the operation before it
+        StringBuilder image = new StringBuilder(possible + " " + synced);
+        for (Map.Entry<Path, byte[]> file : new TreeMap<>(files).entrySet())
+            image.append(file.getKey()).append(Hashing.sha256().hashBytes(file.getValue()));
+        if (!checked.add(image.toString()))
+            return;
         // on the real file system, where nothing is traced
         Path copy = Paths.get(folder.getRoot().toPath().toRealPath().toString(), "image-" + images);
         for (Map.Entry<Path, byte[]> file : files.entrySet())
