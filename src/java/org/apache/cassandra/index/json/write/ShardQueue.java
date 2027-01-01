@@ -853,7 +853,7 @@ public final class ShardQueue
         // one that waits for a vector store goes on with it
         for (ShardVectors index : vectors)
         {
-            if (index.store().isFull() && now - index.store().lastProgressNanos() < nanos)
+            if (index.store().isFull() && index.store().isWorkDone(now, nanos))
                 return false;
         }
         return true;

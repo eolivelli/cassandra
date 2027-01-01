@@ -35,10 +35,13 @@ import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.utils.JVMStabilityInspector;
 import org.apache.cassandra.utils.NoSpamLogger;
 
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
 /**
  * The work on the recent graphs of a node: the insertion of the queued vectors, and the freezes. Each of a fixed number
  * of threads takes one piece of work after the other, in this order:
  * <ol>
+ *     <li>the end of the recent graphs of a store that has failed;
  *     <li>a vector of a graph that is being frozen, as its heap comes back after the freeze;
  *     <li>a step of a freeze, while another thread is left for the insertions;
  *     <li>a vector of a graph that takes writes, while the {@link RecentSpace} is not full. When it is, the queues fill
@@ -62,27 +65,79 @@ public final class VectorBuilds
     /** What a thread does next. */
     private final class Work
     {
+        final Kind kind;
         final VectorStore store;
-        /** {@code null} for a step of a freeze. */
+        /** Of an insertion only. */
         @Nullable
         final VectorStore.Insertion insertion;
-        private final boolean isStart;
 
-        Work(VectorStore store, @Nullable VectorStore.Insertion insertion, boolean isStart)
+        Work(Kind kind, VectorStore store, @Nullable VectorStore.Insertion insertion)
         {
+            this.kind = kind;
             this.store = store;
             this.insertion = insertion;
-            this.isStart = isStart;
         }
 
         void run() throws Exception
         {
-            if (insertion != null)
-                store.insert(insertion);
-            else if (isStart)
-                store.startFreeze();
-            else
-                store.finishFreeze();
+            switch (kind)
+            {
+                case INSERTION:
+                    store.insert(insertion);
+                    break;
+                case FREEZE_START:
+                    store.startFreeze();
+                    break;
+                case FREEZE_END:
+                    store.finishFreeze();
+                    break;
+                case GIVING_UP:
+                    store.giveRecentsUp();
+                    break;
+                default:
+                    throw new AssertionError(kind);
+            }
+        }
+
+        boolean isFreeze()
+        {
+            return kind == Kind.FREEZE_START || kind == Kind.FREEZE_END;
+        }
+    }
+
+    private enum Kind
+    {
+        INSERTION("An insertion"),
+        FREEZE_START("A freeze"),
+        FREEZE_END("A freeze"),
+        /** Of the recent graphs of a store that has failed. */
+        GIVING_UP("The end of the recent graphs");
+
+        private final String description;
+
+        Kind(String description)
+        {
+            this.description = description;
+        }
+    }
+
+    /** What the builds do at one moment, for the store that asks. */
+    static final class Look
+    {
+        /** Whether something runs, for any store. */
+        final boolean isWorking;
+        /** What has ended well so far, for any store. */
+        final long done;
+        /** Whether work of the store has failed, and waits to be tried again. */
+        final boolean isFailing;
+        final boolean isSpaceFull;
+
+        private Look(boolean isWorking, long done, boolean isFailing, boolean isSpaceFull)
+        {
+            this.isWorking = isWorking;
+            this.done = done;
+            this.isFailing = isFailing;
+            this.isSpaceFull = isSpaceFull;
         }
     }
 
@@ -100,6 +155,10 @@ public final class VectorBuilds
     private final List<Work> running = new ArrayList<>();
     private final Set<VectorStore> waitingToInsert = new HashSet<>();
     private final Set<VectorStore> waitingToFreeze = new HashSet<>();
+    private long done;
+    private long lastDoneNanos = nanoTime();
+
+    private volatile Runnable keptViews = () -> {};
 
     /**
      * @param threads how many pieces of work run at once, at most
@@ -114,6 +173,38 @@ public final class VectorBuilds
         this.executor = executor;
         this.delay = delay;
         space.setListener(this::signal);
+    }
+
+    /**
+     * @param release gives back the views that no search reads and that are only kept for a later one, as their graphs can
+     * have all the space. Runs in a thread of the builds, and again as long as the space is full
+     */
+    public void setKeptViews(Runnable release)
+    {
+        keptViews = release;
+    }
+
+    void releaseKeptViews()
+    {
+        try
+        {
+            executor.execute(keptViews);
+        }
+        catch (RejectedExecutionException e)
+        {
+            logger.debug("The process ends, and its views with it", e);
+        }
+    }
+
+    synchronized Look lookAt(VectorStore store)
+    {
+        return new Look(!running.isEmpty(), done, waitingToInsert.contains(store) || waitingToFreeze.contains(store),
+                        space.isFull());
+    }
+
+    synchronized boolean isWorkDone(long now, long nanos)
+    {
+        return !running.isEmpty() || now - lastDoneNanos < nanos;
     }
 
     RecentSpace space()
@@ -250,7 +341,14 @@ public final class VectorBuilds
         {
             running.remove(work);
             if (isFailed)
+            {
                 retryLater(work);
+            }
+            else
+            {
+                done++;
+                lastDoneNanos = nanoTime();
+            }
             notifyAll();
         }
         if (isFailed)
@@ -259,8 +357,7 @@ public final class VectorBuilds
 
     private static void report(Work work, Throwable failure)
     {
-        noSpamLogger.error("{} of {} failed, and will be tried again", work.insertion != null ? "An insertion" : "A freeze",
-                           work.store, failure);
+        noSpamLogger.error("{} of {} failed, and will be tried again", work.kind.description, work.store, failure);
         JVMStabilityInspector.inspectThrowable(failure);
     }
 
@@ -269,7 +366,7 @@ public final class VectorBuilds
     {
         if (!stores.contains(work.store))
             return;
-        Set<VectorStore> waiting = work.insertion != null ? waitingToInsert : waitingToFreeze;
+        Set<VectorStore> waiting = work.kind == Kind.INSERTION ? waitingToInsert : waitingToFreeze;
         if (!waiting.add(work.store))
             return;
         delay.schedule(() -> {
@@ -285,12 +382,26 @@ public final class VectorBuilds
     @Nullable
     private Work next()
     {
-        Work work = nextInsertion(true);
+        Work work = nextGivingUp();
+        if (work == null)
+            work = nextInsertion(true);
         if (work == null)
             work = nextFreezeStep();
         if (work == null && !space.isFull())
             work = nextInsertion(false);
         return work;
+    }
+
+    /** Guarded by this. */
+    @Nullable
+    private Work nextGivingUp()
+    {
+        for (VectorStore store : stores)
+        {
+            if (store.hasRecentsToGiveUp() && !isRunning(store) && !waitingToFreeze.contains(store))
+                return new Work(Kind.GIVING_UP, store, null);
+        }
+        return null;
     }
 
     /** Guarded by this. */
@@ -306,7 +417,7 @@ public final class VectorBuilds
             if (insertion == null)
                 continue;
             nextStore = (nextStore + i + 1) % stores.size();
-            return new Work(store, insertion, false);
+            return new Work(Kind.INSERTION, store, insertion);
         }
         return null;
     }
@@ -318,7 +429,7 @@ public final class VectorBuilds
         int freezes = 0;
         for (Work work : running)
         {
-            if (work.insertion == null)
+            if (work.isFreeze())
                 freezes++;
         }
         if (freezes >= Math.max(1, threads - 1))
@@ -333,15 +444,15 @@ public final class VectorBuilds
             if (isFreezing(store) || waitingToFreeze.contains(store))
                 continue;
             if (store.canEndFreeze())
-                return new Work(store, null, false);
+                return new Work(Kind.FREEZE_END, store, null);
             if (store.hasFrozen())
                 continue;
             if (store.isActiveAtLimit())
-                return new Work(store, null, true);
+                return new Work(Kind.FREEZE_START, store, null);
             if (store.activeBytes() > 0 && (largest == null || store.activeBytes() > largest.activeBytes()))
                 largest = store;
         }
-        return largest != null && activeBytes > space.capacity() / 2 ? new Work(largest, null, true) : null;
+        return largest != null && activeBytes > space.capacity() / 2 ? new Work(Kind.FREEZE_START, largest, null) : null;
     }
 
     /** Guarded by this. */
@@ -349,7 +460,7 @@ public final class VectorBuilds
     {
         for (Work work : running)
         {
-            if (work.store == store && work.insertion == null)
+            if (work.store == store && work.isFreeze())
                 return true;
         }
         return false;

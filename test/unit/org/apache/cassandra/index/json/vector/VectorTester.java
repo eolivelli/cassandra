@@ -243,6 +243,12 @@ public final class VectorTester
         }
     }
 
+    /** As when the store makes no progress. */
+    public static void fail(VectorStore store)
+    {
+        store.fail(new IOException("test"));
+    }
+
     /** Gives the writes another log and graph, and leaves the one that had them to be frozen. */
     public static void startFreeze(VectorStore store) throws IOException
     {

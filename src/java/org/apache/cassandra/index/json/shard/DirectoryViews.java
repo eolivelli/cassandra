@@ -179,7 +179,8 @@ public final class DirectoryViews implements AutoCloseable, VectorStore.Publishe
      * Publishes a view after a change of the shards that serve.
      *
      * @param removed serve here no more; the caller closes them
-     * @param added serve here from now on, each with its last refresh
+     * @param added serve here from now on, each with its last refresh. For its vectors to be live, a liveness pass runs over
+     * it after this, or before and the shard does not refresh from then on until this returns
      * @throws IOException as {@link #refreshed}
      * @throws IllegalStateException once this is closed
      */

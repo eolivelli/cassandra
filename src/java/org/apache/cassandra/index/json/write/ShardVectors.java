@@ -354,7 +354,8 @@ public final class ShardVectors implements VectorStore.Writer
 
     /**
      * Puts a vector back that the last document applied of a key names and the store does not have. The document does not
-     * change; the next refresh makes the vector live. By the thread that writes the key.
+     * change; the next refresh makes the vector live. It is durable after the next {@link VectorStore#sync}, which the caller
+     * has to call: a commit does nothing when no document has changed. By the thread that writes the key.
      */
     void addAgain(DocumentKey key, long id, VectorFloat<?> vector) throws IOException
     {
