@@ -197,7 +197,7 @@ public final class DocumentParser
     }
 
     /**
-     * Parses a query expression, whose size the caller limits.
+     * Parses a query expression or a projection, whose size the caller limits.
      *
      * @param utf8 its position is not changed
      * @param maxNumberLength the characters above which a number is unrepresentable

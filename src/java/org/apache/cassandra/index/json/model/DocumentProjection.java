@@ -17,6 +17,7 @@
 package org.apache.cassandra.index.json.model;
 
 import java.io.IOException;
+import java.math.BigDecimal;
 import java.nio.ByteBuffer;
 import java.nio.CharBuffer;
 import java.util.ArrayDeque;
@@ -54,7 +55,9 @@ public final class DocumentProjection
 {
     private static final String EVERYTHING = "*";
     private static final String SLICE = "$slice";
-    private static final int MAX_NUMBER_LENGTH = 100;
+    /** As of a query expression. It also bounds what a projection in a column costs for each row. */
+    public static final int MAX_BYTES = 65_535;
+    private static final int MAX_SLICE_NUMBER_LENGTH = 100;
 
     private final Node root;
     /** What is kept of a member that no path names. */
@@ -71,7 +74,10 @@ public final class DocumentProjection
      */
     public static DocumentProjection parse(ByteBuffer utf8) throws InvalidJsonException
     {
-        ParsedDocument parsed = DocumentParser.parseExpression(utf8, MAX_NUMBER_LENGTH);
+        if (utf8.remaining() > MAX_BYTES)
+            throw new InvalidJsonException("The text has " + utf8.remaining() + " bytes, more than " + MAX_BYTES);
+        // the numbers are read from their text, which is exact
+        ParsedDocument parsed = DocumentParser.parseExpression(utf8, 0);
         if (parsed.duplicateMember() != null)
             throw InvalidJsonException.at(parsed.duplicateMember(), "Duplicate member name");
 
@@ -88,10 +94,25 @@ public final class DocumentProjection
     {
         if (value.kind() == Kind.BOOLEAN)
             return ((BooleanValue) value).value();
-        Number number = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
-        if (number == null)
+        if (value.kind() != Kind.NUMBER)
             throw InvalidJsonException.at(position.escaped(), "The value is neither a number nor a boolean");
-        return !number.equals(0L);
+        return !isZero(((NumberValue) value).text());
+    }
+
+    /**
+     * Exact for every number of JSON, also one that no {@code double} can hold.
+     */
+    private static boolean isZero(String number)
+    {
+        for (int i = 0; i < number.length(); i++)
+        {
+            char c = number.charAt(i);
+            if (c == 'e' || c == 'E')
+                return true;
+            if (c >= '1' && c <= '9')
+                return false;
+        }
+        return true;
     }
 
     /**
@@ -164,6 +185,9 @@ public final class DocumentProjection
      */
     private static final class Slice
     {
+        private static final BigDecimal MAX_INT = BigDecimal.valueOf(Integer.MAX_VALUE);
+        private static final BigDecimal MIN_INT = BigDecimal.valueOf(Integer.MIN_VALUE);
+
         private final int skip;
         private final int count;
 
@@ -191,10 +215,24 @@ public final class DocumentProjection
 
         private static int integer(JsonValue value, ValuePath position) throws InvalidJsonException
         {
-            Number number = value.kind() == Kind.NUMBER ? ((NumberValue) value).canonical() : null;
-            if (!(number instanceof Long))
+            if (value.kind() != Kind.NUMBER)
                 throw invalid(position);
-            return Ints.saturatedCast((Long) number);
+            String text = ((NumberValue) value).text();
+            if (text.length() > MAX_SLICE_NUMBER_LENGTH)
+                throw InvalidJsonException.at(position.escaped(), "A number of the slice has more than " +
+                                                                  MAX_SLICE_NUMBER_LENGTH + " characters");
+            BigDecimal number;
+            try
+            {
+                number = new BigDecimal(text);
+            }
+            catch (NumberFormatException e)
+            {
+                throw InvalidJsonException.at(position.escaped(), "A number of the slice has a too large exponent");
+            }
+            if (number.stripTrailingZeros().scale() > 0)
+                throw invalid(position);
+            return number.min(MAX_INT).max(MIN_INT).intValue();
         }
 
         private static InvalidJsonException invalid(ValuePath position)
@@ -254,9 +292,14 @@ public final class DocumentProjection
             {
                 String name = definition.object.name(i);
                 JsonValue value = definition.object.value(i);
-                ValuePath position = definition.position.member(name);
                 boolean isTopLevel = definition.parent == null;
-                List<String> segments = segments(name, isTopLevel, position);
+                // the operator of the parent, which has read it
+                if (!isTopLevel && name.equals(SLICE))
+                    continue;
+                List<String> segments = segments(name, definition.position, isTopLevel);
+                ValuePath position = definition.position;
+                for (String segment : segments)
+                    position = position.member(segment);
                 boolean isSpecial = isTopLevel && isSpecial(segments.get(0));
                 if (value.kind() == Kind.OBJECT)
                 {
@@ -264,13 +307,10 @@ public final class DocumentProjection
                     JsonValue slice = object.get(SLICE);
                     if (slice != null)
                     {
-                        if (object.size() > 1)
-                            throw InvalidJsonException.at(position.escaped(), "A slice cannot have paths beside it");
                         Node sliced = new Node(null, Slice.parse(slice, position));
                         addLeaf(nodeOf(definition), segments, sliced, position);
-                        continue;
                     }
-                    if (isSpecial && object.size() > 0)
+                    if (isSpecial && object.size() > (slice == null ? 0 : 1))
                         throw InvalidJsonException.at(position.escaped(), "Path below " + name);
                     definitions.add(new Definition(object, definition, segments, position, null));
                     continue;
@@ -296,13 +336,13 @@ public final class DocumentProjection
             return field.equals(SpecialNames.ID) || SpecialNames.isReservedField(field);
         }
 
-        private static List<String> segments(String name, boolean isTopLevel, ValuePath position)
+        private static List<String> segments(String name, ValuePath parent, boolean isTopLevel)
         throws InvalidJsonException
         {
             if (name.isEmpty())
-                throw InvalidJsonException.at(position.escaped(), "Empty path");
+                throw InvalidJsonException.at(parent.escaped(), "Empty path");
             if (name.equals(EVERYTHING))
-                throw InvalidJsonException.at(position.escaped(), "The path * is allowed only alone");
+                throw invalidPath(name, parent, "The path * is allowed only alone");
 
             List<String> segments;
             try
@@ -311,20 +351,26 @@ public final class DocumentProjection
             }
             catch (IllegalArgumentException e)
             {
-                throw InvalidJsonException.at(position.escaped(),
-                                              "An ampersand must be followed by a dot or an ampersand");
+                throw invalidPath(name, parent, "An ampersand must be followed by a dot or an ampersand");
             }
 
             String first = segments.get(0);
             for (int i = isTopLevel && SpecialNames.isReservedField(first) ? 1 : 0; i < segments.size(); i++)
             {
                 if (segments.get(i).startsWith("$"))
-                    throw InvalidJsonException.at(position.escaped(),
-                                                  "Unknown operator, or path segment that starts with $");
+                    throw invalidPath(name, parent, "Unknown operator, or path segment that starts with $");
             }
             if (isTopLevel && segments.size() > 1 && isSpecial(first))
-                throw InvalidJsonException.at(position.escaped(), "Path below " + first);
+                throw invalidPath(name, parent, "Path below " + first);
             return segments;
+        }
+
+        /**
+         * @param name the path as the projection has it, below the parent
+         */
+        private static InvalidJsonException invalidPath(String name, ValuePath parent, String message)
+        {
+            return InvalidJsonException.at(parent.isRoot() ? name : parent.escaped() + '.' + name, message);
         }
 
         /**
@@ -384,7 +430,6 @@ public final class DocumentProjection
         private final Definition parent;
         /** From the parent. */
         private final List<String> segments;
-        /** Where the projection has it. */
         private final ValuePath position;
         @Nullable
         private Node node;
