@@ -193,7 +193,11 @@ public final class VectorBuilds
     private void work()
     {
         for (Work work = take(true); work != null; work = take(true))
+        {
+            // one more thread, until there are enough of them or nothing is left for it
+            signal();
             run(work);
+        }
     }
 
     /**
