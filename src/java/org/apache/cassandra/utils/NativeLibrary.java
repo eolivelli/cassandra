@@ -30,6 +30,8 @@ import org.apache.cassandra.io.util.FileInputStreamPlus;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import com.google.common.annotations.VisibleForTesting;
+import com.google.common.base.Preconditions;
 import com.sun.jna.Native;
 import com.sun.jna.Pointer;
 import org.apache.cassandra.io.FSWriteError;
@@ -53,7 +55,9 @@ public class NativeLibrary implements INativeLibrary
     private static final int MCL_CURRENT;
     private static final int MCL_FUTURE;
 
+    private static final int EPERM = 1;
     private static final int ENOMEM = 12;
+    private static final int EAGAIN;
 
     private static final int F_GETFL   = 3;  /* get file status flags */
     private static final int F_SETFL   = 4;  /* set file status flags */
@@ -74,12 +78,14 @@ public class NativeLibrary implements INativeLibrary
     private static final int MADV_WILLNEED   = 3; /* mman.h */
     private static final int MADV_DONTNEED   = 4; /* mman.h */
 
-    private static final NativeLibraryWrapper wrappedLibrary;
+    private static final NativeLibraryWrapper osLibrary;
     private static boolean jnaLockable = false;
 
     private static final Field FILE_DESCRIPTOR_FD_FIELD;
     private static final Field FILE_CHANNEL_FD_FIELD;
     private static final Field FILE_ASYNC_CHANNEL_FD_FIELD;
+
+    private final NativeLibraryWrapper wrappedLibrary;
 
     static
     {
@@ -99,12 +105,14 @@ public class NativeLibrary implements INativeLibrary
         osType = getOsType();
         switch (osType)
         {
-            case MAC: wrappedLibrary = new NativeLibraryDarwin(); break;
+            case MAC: osLibrary = new NativeLibraryDarwin(); break;
             case LINUX:
             case AIX:
             case OTHER:
-            default: wrappedLibrary = new NativeLibraryLinux();
+            default: osLibrary = new NativeLibraryLinux();
         }
+
+        EAGAIN = osType == MAC ? 35 : 11;
 
         if (OS_ARCH.getString().toLowerCase().contains("ppc"))
         {
@@ -131,7 +139,16 @@ public class NativeLibrary implements INativeLibrary
         }
     }
 
-    NativeLibrary() {}
+    NativeLibrary()
+    {
+        this(osLibrary);
+    }
+
+    @VisibleForTesting
+    NativeLibrary(NativeLibraryWrapper wrappedLibrary)
+    {
+        this.wrappedLibrary = wrappedLibrary;
+    }
 
     /**
      * @return the detected OSType of the Operating System running the JVM using crude string matching
@@ -196,6 +213,94 @@ public class NativeLibrary implements INativeLibrary
                 // OS X allows mlockall to be called, but always returns an error
                 logger.error("Unknown mlockall error", e);
             }
+        }
+    }
+
+    @Override
+    public MlockResult tryMlock(long address, long length)
+    {
+        Preconditions.checkArgument(length >= 0, "Negative length %s", length);
+        if (length == 0)
+            return MlockResult.LOCKED;
+
+        long start = PageAware.pageStart(address);
+        long paddedLength = length + address - start;
+        try
+        {
+            wrappedLibrary.callMlock(new Pointer(start), paddedLength);
+            return MlockResult.LOCKED;
+        }
+        catch (UnsatisfiedLinkError e)
+        {
+            // this will have already been logged by the wrapper when it was linked
+            return MlockResult.UNSUPPORTED;
+        }
+        catch (NativeError e)
+        {
+            NoSpamLogger.log(logger,
+                             NoSpamLogger.Level.WARN,
+                             10,
+                             TimeUnit.MINUTES,
+                             "Unable to lock a mapped range of {} bytes in memory, it can be read from disk again."
+                             + " Check RLIMIT_MEMLOCK and the free memory. Error: " + e.getMessage(),
+                             length);
+            // the system can fail after it has locked a part of the range, which still counts towards RLIMIT_MEMLOCK
+            munlockAfterFailure(start, paddedLength);
+            return mlockFailure(e.getErrno());
+        }
+    }
+
+    private void munlockAfterFailure(long start, long paddedLength)
+    {
+        try
+        {
+            wrappedLibrary.callMunlock(new Pointer(start), paddedLength);
+        }
+        catch (NativeError e)
+        {
+            // expected when a part of the range is not mapped: the pages before that part are unlocked
+            logger.debug("munlock failed after a failed mlock: {}", e.getMessage());
+        }
+    }
+
+    private static MlockResult mlockFailure(int errno)
+    {
+        if (errno == ENOMEM)
+            return MlockResult.LIMIT_OR_UNMAPPED;
+        if (errno == EPERM)
+            return MlockResult.NOT_PERMITTED;
+        if (errno == EAGAIN)
+            return MlockResult.TRY_AGAIN;
+        return MlockResult.FAILED;
+    }
+
+    @Override
+    public boolean tryMunlock(long address, long length)
+    {
+        Preconditions.checkArgument(length >= 0, "Negative length %s", length);
+        if (length == 0)
+            return true;
+
+        long start = PageAware.pageStart(address);
+        try
+        {
+            wrappedLibrary.callMunlock(new Pointer(start), length + address - start);
+            return true;
+        }
+        catch (UnsatisfiedLinkError e)
+        {
+            // this will have already been logged by the wrapper when it was linked
+            return false;
+        }
+        catch (NativeError e)
+        {
+            NoSpamLogger.log(logger,
+                             NoSpamLogger.Level.WARN,
+                             10,
+                             TimeUnit.MINUTES,
+                             "Unable to unlock a mapped range of {} bytes. Error: " + e.getMessage(),
+                             length);
+            return false;
         }
     }
 

@@ -49,6 +49,34 @@ public interface INativeLibrary
     }
 
     /**
+     * The outcome of {@link #tryMlock}. Only {@link #LOCKED} means that the range is locked.
+     */
+    public enum MlockResult
+    {
+        LOCKED,
+        /**
+         * ENOMEM: the range does not fit in RLIMIT_MEMLOCK, or part of it is not mapped or is past the end of its file
+         */
+        LIMIT_OR_UNMAPPED,
+        /**
+         * EPERM: the process may not lock memory (RLIMIT_MEMLOCK is 0)
+         */
+        NOT_PERMITTED,
+        /**
+         * EAGAIN: the system could not lock all the pages, for instance because it has not enough free memory
+         */
+        TRY_AGAIN,
+        /**
+         * any other error of the system
+         */
+        FAILED,
+        /**
+         * the native call is not available
+         */
+        UNSUPPORTED;
+    }
+
+    /**
      * @return true if current OS type is same the provided type
      */
     boolean isOS(INativeLibrary.OSType type);
@@ -68,6 +96,30 @@ public interface INativeLibrary
      * try to lock JVM memory to avoid memory being swapped out
      */
     void tryMlockall();
+
+    /**
+     * Try to lock a mapped range in memory. It reads the pages that are not in memory yet, and returns once all of them
+     * are.
+     * <p>
+     * The system locks whole pages, and does not count how many times a page was locked: a page shared by two ranges is
+     * unlocked with the first of them. Unmapping a range unlocks it.
+     *
+     * @param address start of the range, not necessarily at a page boundary
+     * @param length length of the range in bytes; an empty range is reported as locked without a native call
+     * @return whether the range is locked, or why not. When it is not, none of its pages are left locked, not even
+     * those that were before the call.
+     */
+    MlockResult tryMlock(long address, long length);
+
+    /**
+     * Try to unlock a mapped range, which may be locked or not. The range must still be mapped, otherwise this can
+     * unlock what was mapped at the same address afterwards.
+     *
+     * @param address start of the range, not necessarily at a page boundary
+     * @param length length of the range in bytes
+     * @return true if no page of the range is locked, false if the native call failed or is not available
+     */
+    boolean tryMunlock(long address, long length);
 
     /**
      * try to advice OS to to free cached pages associated with the specified region.

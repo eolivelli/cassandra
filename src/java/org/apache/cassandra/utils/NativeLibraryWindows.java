@@ -89,6 +89,18 @@ public class NativeLibraryWindows implements NativeLibraryWrapper
     }
 
     @Override
+    public int callMlock(Pointer addr, long length)
+    {
+        throw new UnsatisfiedLinkError();
+    }
+
+    @Override
+    public int callMunlock(Pointer addr, long length)
+    {
+        throw new UnsatisfiedLinkError();
+    }
+
+    @Override
     public int callFcntl(int fd, int command, long flags)
     {
         throw new UnsatisfiedLinkError();

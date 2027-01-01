@@ -71,6 +71,8 @@ public class NativeLibraryDarwin implements NativeLibraryWrapper
 
     private static native int mlockall(int flags);
     private static native int munlockall();
+    private static native int mlock(Pointer addr, long length);
+    private static native int munlock(Pointer addr, long length);
     private static native int fcntl(int fd, int command, long flags);
     private static native int open(String path, int flags);
     private static native int fsync(int fd);
@@ -96,6 +98,22 @@ public class NativeLibraryDarwin implements NativeLibraryWrapper
     public int callMunlockall() throws NativeError
     {
         if (0 != munlockall())
+            throwNativeError();
+        return 0;
+    }
+
+    @Override
+    public int callMlock(Pointer addr, long length) throws NativeError
+    {
+        if (0 != mlock(addr, length))
+            throwNativeError();
+        return 0;
+    }
+
+    @Override
+    public int callMunlock(Pointer addr, long length) throws NativeError
+    {
+        if (0 != munlock(addr, length))
             throwNativeError();
         return 0;
     }

@@ -41,6 +41,8 @@ public interface NativeLibraryWrapper
 
     int callMlockall(int flags) throws UnsatisfiedLinkError, NativeError;
     int callMunlockall() throws UnsatisfiedLinkError, NativeError;
+    int callMlock(Pointer addr, long length) throws UnsatisfiedLinkError, NativeError;
+    int callMunlock(Pointer addr, long length) throws UnsatisfiedLinkError, NativeError;
     int callFcntl(int fd, int command, long flags) throws UnsatisfiedLinkError, NativeError;
     int callPosixFadvise(int fd, long offset, int len, int flag) throws UnsatisfiedLinkError, NativeError;
     int callPosixMadvise(Pointer addr, long length, int advice) throws UnsatisfiedLinkError, NativeError;
