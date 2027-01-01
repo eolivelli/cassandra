@@ -540,7 +540,7 @@ read of the cell from disk (row 4.16 of the [plan](IMPLEMENTATION-PLAN.md)).
 
 | Projection | Result |
 | :--- | :--- |
-| `{"a": 1, "b.c": 1}`, or `true`, or any number but 0 | these paths only, and `_id` |
+| `{"a": 1, "b.c": 1}`, or `true`, or any number but 0, by its digits: `1e-400` includes | these paths only, and `_id` |
 | `{"a": 0, "b": {"c": false}}` | everything but these paths, `$vector`, `$vectorize` and `$lexical` |
 | `{"a": {"$slice": 2}}`; `-2`; `[1, 3]`; `[-3, 2]` | of the array at `a` the first 2 elements; the last 2; 3 after the first one; 2 from the third last. Another value is kept. It is neither an inclusion nor an exclusion: alone it keeps the other fields |
 | `"_id": 0`, `"$vector": 1`, ... beside any of them | `_id` is left out, the reserved field included. They do not decide the kind either: `{"_id": 1}` alone is everything but the reserved fields |
@@ -552,13 +552,19 @@ read of the cell from disk (row 4.16 of the [plan](IMPLEMENTATION-PLAN.md)).
   of a member only, never a position. An object on the way stays when nothing of it is wanted, as `{}`, and so does a
   scalar on the way. To the function an extended value such as `{"$date": 5}` is an object.
 - **Errors**, all invalid requests that name the function: a projection that both includes and leaves out, a path given
-  twice or with one above it, a null projection; a document that is not valid JSON, or not an object, also when the
-  fault is in a part that is left out. In a selection a literal projection is checked when the statement is prepared, a
-  bound one at each execution, also without rows. A null or empty document gives null.
+  twice or with one above it, a null projection, one of more than 65,535 bytes; a document that is not valid JSON, or
+  not an object, also when the fault is in a part that is left out. In a selection a literal projection is checked when
+  the statement is prepared, a bound one at each execution, also without rows. A null or empty document gives null.
 - **The copy** has no white space between the values and is otherwise what the document has: the order of the members,
   numbers (`1.0`, `1e400`), escapes, and both members of a name given twice, which are projected alike, so the last one
   still wins. It is made while the document is parsed, without a tree, by the parser of the index, with its bound of
-  1,000 nested levels. The projection is parsed when an execution or a page starts, not for each row.
+  1,000 nested levels. A literal or bound projection is parsed when an execution or a page starts, not for each row;
+  one from a column is parsed for each row.
+- **A user function** `json_project(text, text)` of the keyspace makes `json_project(doc, '...')` and
+  `json_project(doc, ?)` ambiguous, an error, also for a statement that used the user function before the upgrade. The
+  name of the keyspace tells them apart: `ks.json_project(...)` or `system.json_project(...)`.
+- **A masked column**, in a table without the index, gives the function the masked value. Without `UNMASK` the
+  statement fails with "invalid document", unless the mask is null or a JSON object.
 
 **Permissions.** `expr` and the `json_index_*` functions need `SELECT` on the table (and `EXECUTE` on the functions).
 The column cannot be masked ([section 2](01-ARCHITECTURE.md)), so a filter or an aggregation cannot probe masked data.
@@ -2055,12 +2061,13 @@ Differences from the Data API:
     vector or hybrid sort names the one it uses; the Data API has one vector per document, `$vector`. A hybrid sort
     takes any analyzed path too.
 - **Projection** (`json_project`, section 5.2)
-  - a path with a segment that starts with `$` after the first one, `a.$b`, or a path below `_id` is an error, and so is
-    a path given twice as the same member; the Data API accepts the first, the second when nothing else names `_id`,
-    and of the third takes the last;
+  - a path with a segment that starts with `$` after the first one, `a.$b`, or a path below `_id` or a reserved field,
+    `{"$lexical": {"x": 1}}`, is an error; the Data API accepts the first, and the others when nothing else names the
+    field;
   - an empty segment, as in `a.`, is the name of a member, as in a filter; the Data API refuses it;
-  - the numbers of a `$slice` can be written `2.0`, as the integers of a filter, and one beyond an `int` counts as the
-    largest; the Data API refuses the first and wraps the second;
+  - the numbers of a `$slice` can be written `2.0`, as the integers of a filter, and one beyond an `int` counts as
+    the nearest `int`; the Data API refuses the first and wraps the second. One of more than 100 characters is an error;
+  - a projection has at most 65,535 bytes;
   - a missing projection is the one of the Data API for `{}`, which its layer sends: null is an error here.
 - **Values**
   - `_id` is the partition key with its CQL type;

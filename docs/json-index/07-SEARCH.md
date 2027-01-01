@@ -1381,8 +1381,9 @@ longer than the vector search.
 #### Left to the client, and left out
 
 The index gives the union, the ranks and the scores. It never calls a model, makes a vector from a text, chooses a
-passage of a document, applies the projection of the client, or cuts the union by itself. An external reranker, as in
-`findAndRerank` of the Data API ([section 15.1](03-CQL.md)), takes the union.
+passage of a document, or cuts the union by itself. The statement can select a part of each document with
+`json_project` ([section 5.2](03-CQL.md)). An external reranker, as in `findAndRerank` of the Data API
+([section 15.1](03-CQL.md)), takes the union.
 
 Left out:
 
