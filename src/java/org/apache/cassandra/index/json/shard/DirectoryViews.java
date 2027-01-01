@@ -26,21 +26,25 @@ import javax.annotation.Nullable;
 import com.google.common.base.Preconditions;
 
 import org.apache.cassandra.index.json.shard.DirectoryView.ServingShard;
+import org.apache.cassandra.index.json.vector.VectorStore;
+import org.apache.cassandra.index.json.vector.VectorView;
 import org.apache.cassandra.utils.Throwables;
 import org.apache.cassandra.utils.concurrent.Ref;
 import org.apache.cassandra.utils.concurrent.RefCounted;
 
 /**
  * Publishes the {@link DirectoryView}s of one data directory of a table, one after the other: a refresh of a shard and
- * each change of the shards that serve give a new one, in one swap under one lock. Two shards refreshed at once are so
- * both in the last view.
+ * each change of the shards that serve or of a vector store give a new one, in one swap under one lock. Two shards
+ * refreshed at once are so both in the last view.
  * <p>
  * Thread-safe. The lock is not held during a refresh, a commit or a merge, nor while a view is released;
  * only the readers acquired for a view that then cannot be published are closed with it.
  */
-public final class DirectoryViews implements AutoCloseable
+public final class DirectoryViews implements AutoCloseable, VectorStore.Publisher
 {
     private final LongSupplier ids;
+    /** The vector stores of the directory by the nonce of their index. */
+    private final Map<String, VectorStore> stores;
     /** The reference of this publisher to the last view. Written under this. */
     @Nullable
     private volatile Ref<DirectoryView> current;
@@ -52,7 +56,19 @@ public final class DirectoryViews implements AutoCloseable
      */
     public DirectoryViews(LongSupplier ids)
     {
+        this(ids, Map.of());
+    }
+
+    /**
+     * @param stores the vector stores of the directory by the nonce of their index, which publish their changes here from
+     * now on. The caller closes them, after this
+     */
+    public DirectoryViews(LongSupplier ids, Map<String, VectorStore> stores)
+    {
         this.ids = ids;
+        this.stores = Map.copyOf(stores);
+        for (VectorStore store : stores.values())
+            store.publishBy(this);
     }
 
     /**
@@ -85,6 +101,17 @@ public final class DirectoryViews implements AutoCloseable
      */
     public void refreshed(IndexShard shard) throws IOException
     {
+        refreshed(shard, Map.of());
+    }
+
+    /**
+     * As {@link #refreshed(IndexShard)}, with the live vectors that the refresh changes. For a shard that does not serve
+     * here nothing changes: what its documents name is found when it enters a view.
+     *
+     * @param updates of the vector stores, whose live bits are changed in the same view; they never wait
+     */
+    public void refreshed(IndexShard shard, Map<VectorStore, VectorStore.Update> updates) throws IOException
+    {
         Ref<DirectoryView> previous;
         synchronized (this)
         {
@@ -92,7 +119,28 @@ public final class DirectoryViews implements AutoCloseable
             if (previous == null || previous.get().reader(shard) == null)
                 return;
             List<IndexShard> refreshed = List.of(shard);
-            swap(refreshed, refreshed);
+            swap(refreshed, refreshed, updates);
+        }
+        previous.release();
+    }
+
+    /**
+     * Publishes a view after a change of a vector store alone.
+     */
+    @Override
+    public void publish(VectorStore store, VectorStore.Update update) throws IOException
+    {
+        Ref<DirectoryView> previous;
+        synchronized (this)
+        {
+            previous = current;
+            if (previous == null)
+            {
+                // no shard serves: the next view has it
+                store.replace(store.next(update));
+                return;
+            }
+            swap(List.of(), List.of(), Map.of(store, update));
         }
         previous.release();
     }
@@ -112,24 +160,26 @@ public final class DirectoryViews implements AutoCloseable
         {
             Preconditions.checkState(!closed, "The views are closed");
             previous = current;
-            swap(removed, added);
+            // the shards that come show the documents of those that go, or those of a liveness pass that has run
+            swap(removed, added, Map.of());
         }
         if (previous != null)
             previous.release();
     }
 
     /**
-     * The only place where a view is published. The caller releases the previous one.
-     * <p>
-     * Extension point for the vector stores of the directory: their segments and the version of their live bits belong
-     * in the view that is made here, so that they change in one swap with the readers. The bits that a refresh changes
-     * are computed from the keys written since the last one, which its caller still has, and from the new reader.
+     * The only place where a view is published while a shard serves. The caller releases the previous one.
      * <p>
      * Guarded by this.
+     *
+     * @param updates of the vector stores: the others stay as they are
      */
-    private void swap(Collection<IndexShard> removed, Collection<IndexShard> added) throws IOException
+    private void swap(Collection<IndexShard> removed, Collection<IndexShard> added,
+                      Map<VectorStore, VectorStore.Update> updates) throws IOException
     {
         Map<Long, ServingShard> shards = new HashMap<>();
+        Map<String, VectorView> vectors = new HashMap<>();
+        Map<VectorStore, VectorView> updated = new HashMap<>();
         try
         {
             if (current != null)
@@ -147,14 +197,35 @@ public final class DirectoryViews implements AutoCloseable
                 // under the lock, so that no refresh of the shard can be missed; it waits for nothing
                 shards.put(id, new ServingShard(shard, shard.engine().acquireReader()));
             }
+            for (Map.Entry<String, VectorStore> entry : stores.entrySet())
+            {
+                VectorStore store = entry.getValue();
+                VectorStore.Update update = updates.get(store);
+                if (update == null)
+                {
+                    vectors.put(entry.getKey(), store.acquire());
+                    continue;
+                }
+                VectorView next = store.next(update);
+                // one reference for the store, and one for the view
+                updated.put(store, next);
+                next.tryAcquire();
+                vectors.put(entry.getKey(), next);
+            }
             long id = ids.getAsLong();
-            current = new Ref<>(new DirectoryView(id, shards), new Release(id, shards.values()));
+            current = new Ref<>(new DirectoryView(id, shards, vectors), new Release(id, shards.values(), vectors.values()));
         }
         catch (Throwable t)
         {
+            for (VectorView view : vectors.values())
+                view.release();
+            for (VectorView view : updated.values())
+                view.release();
             Throwables.close(t, shards.values());
             throw t;
         }
+        for (Map.Entry<VectorStore, VectorView> entry : updated.entrySet())
+            entry.getKey().replace(entry.getValue());
     }
 
     /**
@@ -176,22 +247,26 @@ public final class DirectoryViews implements AutoCloseable
     }
 
     /**
-     * Gives the readers of a view back, once nobody holds it. It must not reach the view.
+     * Gives the readers and the vectors of a view back, once nobody holds it. It must not reach the view.
      */
     private static final class Release implements RefCounted.Tidy
     {
         private final long id;
         private final Collection<ServingShard> shards;
+        private final Collection<VectorView> vectors;
 
-        private Release(long id, Collection<ServingShard> shards)
+        private Release(long id, Collection<ServingShard> shards, Collection<VectorView> vectors)
         {
             this.id = id;
             this.shards = shards;
+            this.vectors = vectors;
         }
 
         @Override
         public void tidy()
         {
+            for (VectorView view : vectors)
+                view.release();
             Throwables.maybeFail(Throwables.close(null, shards));
         }
 

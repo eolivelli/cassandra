@@ -57,6 +57,7 @@ import org.apache.cassandra.index.json.engine.ShardEngine;
 import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.StoredDocument;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.utils.ByteBufferUtil;
 
@@ -66,6 +67,7 @@ import static org.apache.cassandra.index.json.write.QueueFixture.NONCE;
 import static org.apache.cassandra.index.json.write.QueueFixture.TABLE;
 import static org.apache.cassandra.index.json.write.QueueFixture.decorated;
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 /**
  * The versions of the documents that a queue applies: the rules of the base table whatever the order of arrival, the
@@ -180,6 +182,27 @@ public class ShardQueueVersionsTest
      * end with the document of what the base table keeps when it merges the same updates: when two of them tie,
      * the refresh entry that the placeholder asks for reads it, as does a refresh entry among them.
      */
+    /** What comes again after the tokens were deleted is older than what was deleted, and no refresh has shown that. */
+    @Test
+    public void testAnOlderWriteAfterTheTokensWereDeleted() throws IOException
+    {
+        open();
+        for (boolean isShown : new boolean[]{ true, false })
+        {
+            offer(entry(1, value(20, "{}")), Lane.LIVE);
+            drain(10);
+            if (isShown)
+                queue.refresh();
+            queue.deleteTokens(TokenIntervals.ALL);
+            shard.beforeRefresh = () -> { throw new IOException("test"); };
+            assertThatThrownBy(() -> queue.refresh()).hasMessage("test");
+            shard.beforeRefresh = () -> {};
+            offer(entry(1, value(10, "{}")), Lane.LIVE);
+            drain(10);
+            assertThat(storedVersion(1).timestamp()).isEqualTo(10);
+        }
+    }
+
     @Test
     public void testOrderOfArrivalDoesNotChangeTheDocument() throws Exception
     {

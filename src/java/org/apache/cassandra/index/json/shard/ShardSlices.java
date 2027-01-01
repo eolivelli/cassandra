@@ -28,6 +28,7 @@ import org.apache.cassandra.dht.IPartitioner;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Splitter;
 import org.apache.cassandra.dht.Token;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 
 /**
  * The slices of the token ring that the shards of a generation take.
@@ -44,6 +45,27 @@ public final class ShardSlices
 
     private ShardSlices()
     {
+    }
+
+    /**
+     * @return the tokens of a slice: two intervals when it wraps around the ring
+     */
+    public static TokenIntervals tokens(Range<Token> slice)
+    {
+        List<TokenIntervals.Interval> parts = new ArrayList<>(2);
+        for (Range<Token> range : slice.unwrap())
+        {
+            // the slice excludes its left token
+            long first = range.left.isMinimum() ? Long.MIN_VALUE : range.left.getLongValue();
+            if (!range.left.isMinimum() && first == Long.MAX_VALUE)
+                continue;
+            if (!range.left.isMinimum())
+                first++;
+            long last = range.right.isMinimum() ? Long.MAX_VALUE : range.right.getLongValue();
+            if (first <= last)
+                parts.add(new TokenIntervals.Interval(first, last));
+        }
+        return TokenIntervals.of(parts);
     }
 
     /**

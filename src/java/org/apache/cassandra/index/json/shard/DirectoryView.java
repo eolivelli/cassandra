@@ -23,11 +23,12 @@ import java.util.function.LongSupplier;
 import javax.annotation.Nullable;
 
 import org.apache.cassandra.index.json.engine.ShardReader;
+import org.apache.cassandra.index.json.vector.VectorView;
 
 /**
- * What the searches see of one data directory of a table at one moment: a reader of each shard in it that serves. It
- * never changes; {@link DirectoryViews} publishes the next one. Who holds a reference to it uses its readers and does
- * not close them.
+ * What the searches see of one data directory of a table at one moment: a reader of each shard in it that serves, and
+ * the vectors that the documents of these readers name. It never changes; {@link DirectoryViews} publishes the next one.
+ * Who holds a reference to it uses its readers and does not close them.
  */
 public final class DirectoryView
 {
@@ -37,11 +38,14 @@ public final class DirectoryView
     private final long id;
     /** By the id of the shard. */
     private final Map<Long, ServingShard> shards;
+    /** By the nonce of the vector index. */
+    private final Map<String, VectorView> vectors;
 
-    DirectoryView(long id, Map<Long, ServingShard> shards)
+    DirectoryView(long id, Map<Long, ServingShard> shards, Map<String, VectorView> vectors)
     {
         this.id = id;
         this.shards = shards;
+        this.vectors = vectors;
     }
 
     /**
@@ -75,6 +79,17 @@ public final class DirectoryView
     {
         ServingShard serving = shards.get(idOf(shard));
         return serving == null || serving.shard != shard ? null : serving.reader;
+    }
+
+    /**
+     * @param nonce of a vector index
+     * @return the vectors of the directory, of which those that the documents of the readers name are live; null when the
+     * index has no store here
+     */
+    @Nullable
+    public VectorView vectors(String nonce)
+    {
+        return vectors.get(nonce);
     }
 
     static long idOf(IndexShard shard)

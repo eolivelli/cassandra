@@ -31,6 +31,7 @@ import org.apache.cassandra.index.json.document.PathIndexValues;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentKey;
 import org.apache.cassandra.index.json.engine.StoredDocument;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.utils.ObjectSizes;
 
@@ -139,11 +140,21 @@ final class VersionMap
         }
 
         /**
-         * The entry of a stored document, whose vector fields are those of the view.
+         * As {@link #of(StoredDocument, PathIndexValues)}, with the vector fields of the view.
+         */
+        static Entry of(StoredDocument document) throws IOException
+        {
+            return of(document, null);
+        }
+
+        /**
+         * The entry of a stored document.
+         *
+         * @param vectors its vector fields, null when they are those of the view
          *
          * @throws IllegalStateException when the document has no version and is not a placeholder
          */
-        static Entry of(StoredDocument document) throws IOException
+        static Entry of(StoredDocument document, @Nullable PathIndexValues vectors) throws IOException
         {
             boolean isPlaceholder = document.hasValue(Fields.REINDEX);
             DocumentVersion version = document.hasValue(Fields.VERSION)
@@ -152,7 +163,7 @@ final class VersionMap
             if (version == null && !isPlaceholder)
                 throw new IllegalStateException("The document of " + document.key() + " has no version");
             long epoch = document.hasValue(Fields.EPOCH) ? document.longValue(Fields.EPOCH) : 0;
-            return new Entry(version, epoch, isPlaceholder, document.hasValue(Fields.LATE), null);
+            return new Entry(version, epoch, isPlaceholder, document.hasValue(Fields.LATE), vectors);
         }
 
         /** @return null for a placeholder that keeps no version */
@@ -224,11 +235,34 @@ final class VersionMap
     {
         final ConcurrentHashMap<DocumentKey, Entry> entries = new ConcurrentHashMap<>();
         final AtomicLong bytes = new AtomicLong();
+        /** The tokens whose documents were deleted, but for the keys put after that. */
+        volatile TokenIntervals deleted = TokenIntervals.NONE;
+
+        /** @return {@code null} when the key was neither written nor deleted */
+        @Nullable
+        Entry get(DocumentKey key)
+        {
+            Entry entry = entries.get(key);
+            return entry == null && deleted.contains(key.token()) ? Entry.REMOVED : entry;
+        }
+
+        boolean isEmpty()
+        {
+            return entries.isEmpty() && deleted.intervals().isEmpty();
+        }
 
         void put(DocumentKey key, Entry entry)
         {
             Entry previous = entries.put(key, entry);
             bytes.addAndGet(entry.bytes(key) - (previous == null ? 0 : previous.bytes(key)));
+        }
+
+        void forget(TokenIntervals tokens)
+        {
+            entries.forEach((key, entry) -> {
+                if (tokens.contains(key.token()) && entries.remove(key, entry))
+                    bytes.addAndGet(-entry.bytes(key));
+            });
         }
     }
 
@@ -255,8 +289,8 @@ final class VersionMap
     Entry get(DocumentKey key)
     {
         Maps current = maps;
-        Entry entry = current.current.entries.get(key);
-        return entry != null ? entry : current.previous.entries.get(key);
+        Entry entry = current.current.get(key);
+        return entry != null ? entry : current.previous.get(key);
     }
 
     /**
@@ -283,7 +317,7 @@ final class VersionMap
     void beforeRefresh()
     {
         Maps current = maps;
-        if (current.previous.entries.isEmpty())
+        if (current.previous.isEmpty())
             maps = new Maps(new Keys(), current.current);
     }
 
@@ -303,6 +337,18 @@ final class VersionMap
     {
         maps = new Maps(new Keys(), new Keys());
         refreshes.incrementAndGet();
+    }
+
+    /**
+     * The documents of these tokens were deleted, while none of them was written and no refresh ran: until a refresh
+     * shows it, the keys that are not written again have no document.
+     */
+    void delete(TokenIntervals tokens)
+    {
+        Maps current = maps;
+        current.current.forget(tokens);
+        current.previous.forget(tokens);
+        current.current.deleted = TokenIntervals.union(current.current.deleted, tokens);
     }
 
     /** @return the heap of the keys put since the last refresh started */

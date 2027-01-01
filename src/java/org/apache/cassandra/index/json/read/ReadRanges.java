@@ -30,6 +30,7 @@ import org.apache.cassandra.dht.AbstractBounds;
 import org.apache.cassandra.dht.Range;
 import org.apache.cassandra.dht.Token;
 import org.apache.cassandra.index.json.engine.TokenIntervals;
+import org.apache.cassandra.index.json.shard.ShardSlices;
 
 /**
  * The key ranges of a range read, as the token intervals that the shards are searched in and as the exact bounds that
@@ -142,19 +143,8 @@ public final class ReadRanges
     static List<TokenIntervals> sliceParts(Range<Token> slice)
     {
         List<TokenIntervals> parts = new ArrayList<>(2);
-        for (Range<Token> range : slice.unwrap())
-        {
-            // the slice excludes its left token
-            long first = range.left.isMinimum() ? Long.MIN_VALUE : tokenOf(range.left);
-            if (!range.left.isMinimum() && first == Long.MAX_VALUE)
-                continue;
-            if (!range.left.isMinimum())
-                first++;
-            long last = range.right.isMinimum() ? Long.MAX_VALUE : tokenOf(range.right);
-            if (first <= last)
-                parts.add(TokenIntervals.of(first, last));
-        }
-        parts.sort((a, b) -> Long.compare(a.intervals().get(0).first(), b.intervals().get(0).first()));
+        for (TokenIntervals.Interval part : ShardSlices.tokens(slice).intervals())
+            parts.add(TokenIntervals.of(part.first(), part.last()));
         return parts;
     }
 

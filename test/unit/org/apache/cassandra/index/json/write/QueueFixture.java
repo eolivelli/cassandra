@@ -66,6 +66,7 @@ import org.apache.cassandra.index.json.journal.FormatVersion;
 import org.apache.cassandra.index.json.lifecycle.IndexView;
 import org.apache.cassandra.index.json.metrics.WriteMetrics;
 import org.apache.cassandra.index.json.model.DocumentLimits;
+import org.apache.cassandra.index.json.model.PathTree;
 import org.apache.cassandra.index.json.shard.DirectoryView;
 import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
@@ -112,11 +113,14 @@ final class QueueFixture implements AutoCloseable
         final IndexShard shard;
         final ShardQueue queue;
         /** Without the shard until the test gives it: nothing is published then. */
-        final DirectoryViews views = new DirectoryViews(DirectoryView.ids(1));
+        final DirectoryViews views = sharedViews == null ? new DirectoryViews(DirectoryView.ids(1)) : sharedViews;
+        final List<ShardVectors> vectors = shardVectors.get();
         final List<DocumentUpdate> applied = Collections.synchronizedList(new ArrayList<>());
         final List<String> threads = Collections.synchronizedList(new ArrayList<>());
         volatile Hook hook = updates -> {};
         volatile EngineHook commitHook = () -> {};
+        /** Called once the engine has applied a batch, before the queue knows. */
+        volatile EngineHook afterApply = () -> {};
         /** Called before the engine refreshes. */
         volatile EngineHook beforeRefresh = () -> {};
         /** Called before the engine deletes every document. */
@@ -142,8 +146,9 @@ final class QueueFixture implements AutoCloseable
             this.directory = directory;
             this.shard = shard;
             this.queue = new ShardQueue(pool, shard,
-                                        DocumentSettings.builder().limits(LIMITS).vectorIndexes(vectorIndexes).build(),
-                                        directory, dataDirectory, views, LIMITS, sortPaths);
+                                        DocumentSettings.builder().limits(LIMITS).vectorIndexes(vectorIndexes)
+                                                        .vectorPaths(vectorPaths).build(),
+                                        directory, dataDirectory, views, vectors, LIMITS, sortPaths);
         }
 
         /** @return a key of this shard, the first from the given one on whose bucket is as asked */
@@ -210,6 +215,12 @@ final class QueueFixture implements AutoCloseable
     final TestRows rows = new TestRows();
     /** The nonces of the vector indexes of the shards that {@link #addShard} adds. */
     List<String> vectorIndexes = List.of();
+    private int nextDirectory;
+    PathTree vectorPaths = PathTree.EMPTY;
+    /** Of every shard that {@link #addShard} adds, when they share a data directory. */
+    DirectoryViews sharedViews;
+    /** Gives each shard what writes its vectors. */
+    Supplier<List<ShardVectors>> shardVectors = List::of;
     /** Of the last write of {@link #write}. */
     final AtomicLong timestamps = new AtomicLong();
     /** The memtables of the table, which {@link #open} numbers. */
@@ -344,7 +355,7 @@ final class QueueFixture implements AutoCloseable
 
     private Shard addShard(String dataDirectory, ShardRole role, int maxPaths, Range<Token> slice) throws IOException
     {
-        int id = shards.size();
+        int id = nextDirectory++;
         Path data = root.resolve(dataDirectory);
         Path directory = ShardPaths.shardDirectory(data, NONCE, 1, id);
         ShardCommitData first = new ShardCommitData(NONCE, FormatVersion.V1_0, 1, Map.of(), List.of(), id, List.of(),
@@ -352,6 +363,16 @@ final class QueueFixture implements AutoCloseable
         Shard[] made = new Shard[1];
         IndexShard shard = IndexShard.create(hooked(made), directory, first, PARTITIONER, maxPaths);
         made[0] = new Shard(data, directory, shard, 0);
+        shards.add(made[0]);
+        return made[0];
+    }
+
+    /** Opens a shard again that another fixture, with the same factory of engines, has committed and closed. */
+    Shard openShard(Shard closed) throws IOException
+    {
+        Shard[] made = new Shard[1];
+        IndexShard shard = IndexShard.open(hooked(made), closed.directory, PARTITIONER, 10);
+        made[0] = new Shard(closed.dataDirectory, closed.directory, shard, 0);
         shards.add(made[0]);
         return made[0];
     }
@@ -403,6 +424,7 @@ final class QueueFixture implements AutoCloseable
                 }
                 AppliedBatch applied = engine.apply(accepted);
                 rejections.addAll(applied.rejections());
+                shard[0].afterApply.run();
                 return new AppliedBatch(applied.sequence(), rejections);
             }
             if (method.getName().equals("commit") && shard[0] != null)

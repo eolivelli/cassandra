@@ -51,6 +51,7 @@ import org.apache.cassandra.index.json.document.DocumentBuilder;
 import org.apache.cassandra.index.json.document.DocumentSettings;
 import org.apache.cassandra.index.json.document.DocumentStamp;
 import org.apache.cassandra.index.json.document.PathIndexValues;
+import org.apache.cassandra.index.json.document.PathIndexer;
 import org.apache.cassandra.index.json.engine.AppliedBatch;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.DocumentDescription;
@@ -61,11 +62,14 @@ import org.apache.cassandra.index.json.engine.ShardReader;
 import org.apache.cassandra.index.json.engine.ShardRole;
 import org.apache.cassandra.index.json.engine.ShardStatistics;
 import org.apache.cassandra.index.json.engine.StoredDocument;
+import org.apache.cassandra.index.json.engine.TokenIntervals;
 import org.apache.cassandra.index.json.model.DocumentLimits;
 import org.apache.cassandra.index.json.model.DocumentVersion;
 import org.apache.cassandra.index.json.shard.DirectoryViews;
 import org.apache.cassandra.index.json.shard.IndexShard;
+import org.apache.cassandra.index.json.shard.ShardSlices;
 import org.apache.cassandra.index.json.space.ParseBounds;
+import org.apache.cassandra.index.json.vector.VectorStore;
 import org.apache.cassandra.io.FSReadError;
 import org.apache.cassandra.utils.FBUtilities;
 import org.apache.cassandra.utils.JVMStabilityInspector;
@@ -136,6 +140,8 @@ public final class ShardQueue
     private final Path dataDirectory;
     /** Of the data directory, which each refresh publishes. */
     private final DirectoryViews views;
+    /** One for each vector index of the table. */
+    private final List<ShardVectors> vectors;
     private final DocumentLimits limits;
     private volatile int sortPaths;
     private final int buckets;
@@ -230,6 +236,10 @@ public final class ShardQueue
     private final int[] nextBucket;
     /** By part. Guarded by this. */
     private final boolean[] taken;
+    /** Since when no thread takes a part as a vector store is full, 0 when it is not. Guarded by this. */
+    private long waitsForVectorsSince;
+    /** The time that the shard waited for a vector store and that no batch counts yet. Guarded by this. */
+    private long waitedForVectorsNanos;
     /** Guarded by this. */
     private long nextSequence = 1;
     /** Guarded by this. */
@@ -293,6 +303,21 @@ public final class ShardQueue
      * @param views of this data directory
      * @param sortPaths the sort paths of the table
      */
+    public ShardQueue(IndexerPool pool,
+                      IndexShard shard,
+                      DocumentSettings settings,
+                      Path shardDirectory,
+                      Path dataDirectory,
+                      DirectoryViews views,
+                      DocumentLimits limits,
+                      int sortPaths)
+    {
+        this(pool, shard, settings, shardDirectory, dataDirectory, views, List.of(), limits, sortPaths);
+    }
+
+    /**
+     * @param vectors one for each vector index of the settings, over the stores that {@code views} publishes
+     */
     @SuppressWarnings("unchecked")
     public ShardQueue(IndexerPool pool,
                       IndexShard shard,
@@ -300,6 +325,7 @@ public final class ShardQueue
                       Path shardDirectory,
                       Path dataDirectory,
                       DirectoryViews views,
+                      List<ShardVectors> vectors,
                       DocumentLimits limits,
                       int sortPaths)
     {
@@ -311,6 +337,17 @@ public final class ShardQueue
         this.shardDirectory = shardDirectory;
         this.dataDirectory = dataDirectory;
         this.views = views;
+        this.vectors = List.copyOf(vectors);
+        if (!vectors.isEmpty())
+        {
+            Set<String> nonces = new HashSet<>();
+            for (ShardVectors index : vectors)
+            {
+                nonces.add(index.nonce());
+                index.whenStoreHasRoom(pool::signal);
+            }
+            shard.maintainVectors(nonces, this::syncVectors);
+        }
         this.limits = limits;
         this.sortPaths = sortPaths;
         this.buckets = pool.threads();
@@ -809,7 +846,15 @@ public final class ShardQueue
      */
     synchronized boolean hasStopped(long now, long nanos)
     {
-        return queuedCount - waitingReads.size() + inFlight > 0 && now - lastMoveNanos >= nanos;
+        if (queuedCount - waitingReads.size() + inFlight == 0 || now - lastMoveNanos < nanos)
+            return false;
+        // one that waits for a vector store goes on with it
+        for (ShardVectors index : vectors)
+        {
+            if (index.store().isFull() && now - index.store().lastProgressNanos() < nanos)
+                return false;
+        }
+        return true;
     }
 
     long lastMoveNanos()
@@ -1130,6 +1175,8 @@ public final class ShardQueue
         signalled = false;
         if (failed || closed || truncating)
             return -1;
+        if (waitsForVectors())
+            return -1;
         resumeReads();
         if (takenParts == 0)
         {
@@ -1147,6 +1194,35 @@ public final class ShardQueue
             }
         }
         return -1;
+    }
+
+    /**
+     * @return whether a vector store of the shard is full. The threads go on with other shards, and the pool is told
+     * once the store has room. Guarded by this.
+     */
+    private boolean waitsForVectors()
+    {
+        boolean isFull = false;
+        for (ShardVectors index : vectors)
+            isFull |= index.store().isFull();
+        if (isFull && waitsForVectorsSince == 0 && queuedCount > waitingReads.size())
+        {
+            waitsForVectorsSince = nanoTime();
+        }
+        else if (!isFull && waitsForVectorsSince != 0)
+        {
+            waitedForVectorsNanos += nanoTime() - waitsForVectorsSince;
+            waitsForVectorsSince = 0;
+        }
+        return isFull;
+    }
+
+    /** @return the time that the shard waited for a vector store since the last call: a part of its service time */
+    private synchronized long takeWaitedForVectors()
+    {
+        long waited = waitedForVectorsNanos;
+        waitedForVectorsNanos = 0;
+        return waited;
     }
 
     /**
@@ -1817,6 +1893,7 @@ public final class ShardQueue
         Predicate<DocumentVersion> mayBePurged = version -> VersionRules.mayBePurged(version, nowInSeconds, gcBefore);
         LongPredicate hasEnded = table.epochs()::hasEnded;
         boolean isReplay = pool.isCommitLogReplay();
+        VectorBatch vectorBatch = new VectorBatch(vectors);
         try (Lookup lookup = new Lookup())
         {
             for (QueueEntry entry : batch)
@@ -1832,10 +1909,12 @@ public final class ShardQueue
                 DocumentKey key = keyOf(entry);
                 Change previous = changes.get(key);
                 VersionMap.Entry stored = previous == null ? lookup.find(key) : previous.stored();
+                if (previous == null)
+                    vectorBatch.found(key, stored);
                 boolean isStored = previous == null ? stored != null : previous.isStored;
                 if (read != null)
                 {
-                    Change change = refresh(entry, read, key, stored, isStored, mayBePurged);
+                    Change change = refresh(entry, read, key, stored, isStored, mayBePurged, vectorBatch);
                     // a key without a document before the batch needs no removal
                     if (change.entry.isRemoved() && !isStored)
                         changes.remove(key);
@@ -1854,16 +1933,17 @@ public final class ShardQueue
                 else if (outcome == VersionRules.Outcome.WRITE || outcome == VersionRules.Outcome.WRITE_AGAIN)
                     changes.put(key, document(entry, key, new DocumentStamp(version, entry.epoch(),
                                                                             outcome == VersionRules.Outcome.WRITE_AGAIN
-                                                                            && stored.isLate()), isStored));
+                                                                            && stored.isLate()),
+                                              stored, isStored, vectorBatch));
                 else if (outcome == VersionRules.Outcome.REWRITE)
                     changes.put(key, document(entry, key, new DocumentStamp(version, stored.epoch(), stored.isLate()),
-                                              isStored));
+                                              stored, isStored, vectorBatch));
             }
         }
 
         if (!changes.isEmpty())
         {
-            applyChanges(changes);
+            applyChanges(changes, vectorBatch);
             pendingBytes.addAndGet(written);
             appliedChanges.incrementAndGet();
         }
@@ -1881,7 +1961,7 @@ public final class ShardQueue
             table.enqueueRefresh(entry.key(), 0);
         refreshIfOver(pool.versionMapShare());
         long end = nanoTime();
-        served(entries, end - start + reads.totalNanos(), reads.nanos);
+        served(entries, end - start + reads.totalNanos() + takeWaitedForVectors(), reads.nanos);
         return reads.notStarted;
     }
 
@@ -2033,7 +2113,8 @@ public final class ShardQueue
                            DocumentKey key,
                            @Nullable VersionMap.Entry stored,
                            boolean isStored,
-                           Predicate<DocumentVersion> mayBePurged)
+                           Predicate<DocumentVersion> mayBePurged,
+                           VectorBatch vectorBatch)
     {
         if (read.failure != null)
             return placeholder(entry, key, stored, isStored);
@@ -2042,7 +2123,8 @@ public final class ShardQueue
             DocumentVersion version = VersionRules.versionOf(read.row);
             return mayBePurged.test(version) ? placeholder(entry, key, stored, isStored)
                                              : document(read.row, key,
-                                                        new DocumentStamp(version, read.row.epoch(), false), isStored);
+                                                        new DocumentStamp(version, read.row.epoch(), false), stored,
+                                                        isStored, vectorBatch);
         }
         return new Change(key, null, isStored, VersionMap.Entry.REMOVED, DocumentUpdate.remove(key));
     }
@@ -2105,8 +2187,9 @@ public final class ShardQueue
         }
     }
 
-    private void applyChanges(Map<DocumentKey, Change> changes) throws IOException
+    private void applyChanges(Map<DocumentKey, Change> changes, VectorBatch vectorBatch) throws IOException
     {
+        vectorBatch.beforeApply(changes);
         List<DocumentUpdate> updates = new ArrayList<>(changes.size());
         Map<DocumentUpdate, Change> byUpdate = new IdentityHashMap<>();
         for (Change change : changes.values())
@@ -2139,15 +2222,86 @@ public final class ShardQueue
                                                 " was rejected", rejection.cause());
             }
         }
+        vectorBatch.applied(changes);
         // once applied, so that the refresh that forgets an entry shows its document
         for (Change change : changes.values())
             versions.put(change.key, change.entry);
     }
 
-    private Change document(QueueEntry entry, DocumentKey key, DocumentStamp stamp, boolean isStored)
+    /**
+     * What the documents of a batch add to the vector stores, and name of them. Nothing for a table without a vector
+     * index.
+     */
+    private static final class VectorBatch
+    {
+        private final List<ShardVectors> indexes;
+        private final List<ShardVectors.Batch> batches;
+        /** What the document of each key names before the batch. */
+        private final Map<DocumentKey, PathIndexValues> before = new HashMap<>();
+
+        VectorBatch(List<ShardVectors> indexes)
+        {
+            this.indexes = indexes;
+            this.batches = new ArrayList<>(indexes.size());
+            for (ShardVectors index : indexes)
+                batches.add(index.new Batch());
+        }
+
+        void found(DocumentKey key, @Nullable VersionMap.Entry stored)
+        {
+            if (!indexes.isEmpty())
+                before.put(key, stored == null ? PathIndexValues.NONE : stored.vectors());
+        }
+
+        /**
+         * @param stored the document that the one to make replaces
+         * @return {@code null} without a vector index
+         */
+        @Nullable
+        PathIndexer indexer(@Nullable VersionMap.Entry stored)
+        {
+            if (indexes.isEmpty())
+                return null;
+            return (key, document) -> {
+                PathIndexValues.Builder values = PathIndexValues.builder();
+                for (ShardVectors.Batch batch : batches)
+                    batch.addVector(key, stored == null ? null : stored.vectors(), document, values);
+                return values.build();
+            };
+        }
+
+        void beforeApply(Map<DocumentKey, Change> changes) throws IOException
+        {
+            if (indexes.isEmpty())
+                return;
+            Map<DocumentKey, PathIndexValues> after = named(changes);
+            for (ShardVectors.Batch batch : batches)
+                batch.beforeApply(before, after);
+        }
+
+        void applied(Map<DocumentKey, Change> changes)
+        {
+            if (indexes.isEmpty())
+                return;
+            Map<DocumentKey, PathIndexValues> after = named(changes);
+            for (ShardVectors.Batch batch : batches)
+                batch.applied(after);
+        }
+
+        private static Map<DocumentKey, PathIndexValues> named(Map<DocumentKey, Change> changes)
+        {
+            Map<DocumentKey, PathIndexValues> named = new HashMap<>();
+            for (Map.Entry<DocumentKey, Change> change : changes.entrySet())
+                named.put(change.getKey(), change.getValue().entry.vectors());
+            return named;
+        }
+    }
+
+    private Change document(QueueEntry entry, DocumentKey key, DocumentStamp stamp, @Nullable VersionMap.Entry stored,
+                            boolean isStored, VectorBatch vectorBatch)
     {
         DocumentDescription document = entry.isDeletion() ? builder.tombstone(key, stamp)
-                                                          : describe(entry, key, stamp);
+                                                          : describe(entry, key, stamp, vectorBatch.indexer(stored));
         return new Change(key, stamp, isStored, document, isStored ? DocumentUpdate.replace(document)
                                                                     : DocumentUpdate.add(document));
     }
@@ -2155,11 +2309,14 @@ public final class ShardQueue
     /**
      * @return the document of a write, or a rejected document when it cannot be made: one row does not fail the shard
      */
-    private DocumentDescription describe(QueueEntry entry, DocumentKey key, DocumentStamp stamp)
+    private DocumentDescription describe(QueueEntry entry, DocumentKey key, DocumentStamp stamp,
+                                         @Nullable PathIndexer vectorIndexer)
     {
         try
         {
-            return builder.document(key, stamp, entry.value(), VersionRules.hasInvalidDeletionTime(entry));
+            boolean mustRecheck = VersionRules.hasInvalidDeletionTime(entry);
+            return vectorIndexer == null ? builder.document(key, stamp, entry.value(), mustRecheck)
+                                         : builder.documentWithVectors(key, stamp, entry.value(), mustRecheck, vectorIndexer);
         }
         catch (RuntimeException | StackOverflowError e)
         {
@@ -2248,13 +2405,46 @@ public final class ShardQueue
     @VisibleForTesting
     void refreshIfOver(long bytes) throws IOException
     {
-        if (versions.currentBytes() < bytes)
+        if (unrefreshedBytes() < bytes)
             return;
         synchronized (refreshLock)
         {
-            if (versions.currentBytes() >= bytes)
+            if (unrefreshedBytes() >= bytes)
                 refreshLocked();
         }
+    }
+
+    /** @return the heap of the keys put since the last refresh, in the version map and for the vector stores */
+    private long unrefreshedBytes()
+    {
+        long bytes = versions.currentBytes();
+        for (ShardVectors index : vectors)
+            bytes += index.bytes();
+        return bytes;
+    }
+
+    /**
+     * Deletes the documents of the shard with these tokens, which the next view shows, and with them their vectors. No
+     * entry with one of the tokens is queued or applied meanwhile.
+     */
+    void deleteTokens(TokenIntervals deleted) throws IOException
+    {
+        // the vector store has those of the other shards of the directory too
+        TokenIntervals tokens = TokenIntervals.intersection(deleted, ShardSlices.tokens(slice()));
+        synchronized (refreshLock)
+        {
+            engine.deleteTokens(tokens);
+            appliedChanges.incrementAndGet();
+            versions.delete(tokens);
+            for (ShardVectors index : vectors)
+                index.deleted(tokens);
+        }
+    }
+
+    private void syncVectors() throws IOException
+    {
+        for (ShardVectors index : vectors)
+            index.store().sync();
     }
 
     /**
@@ -2306,9 +2496,11 @@ public final class ShardQueue
         long oldest = oldestWriteNanos();
         long pending = pendingBytes.get();
         versions.beforeRefresh();
+        for (ShardVectors index : vectors)
+            index.beforeRefresh();
         boolean changed = shard.engine().refresh();
         // also when nothing changed: the view of the refresh before can have failed
-        views.refreshed(shard);
+        publish();
         // from here on, as the views show the keys: what a read waits for is visible, and the map forgets
         versions.afterRefresh();
         pendingBytes.addAndGet(-pending);
@@ -2316,6 +2508,26 @@ public final class ShardQueue
         writesAtRefresh = writes;
         visibleBefore.accumulateAndGet(oldest, ShardQueue::later);
         return changed;
+    }
+
+    /** Publishes the refresh, with the vectors that it makes live. Guarded by {@link #refreshLock}. */
+    private void publish() throws IOException
+    {
+        if (vectors.isEmpty())
+        {
+            views.refreshed(shard);
+            return;
+        }
+        Map<VectorStore, VectorStore.Update> updates = new HashMap<>();
+        // that of the view: no other refresh runs
+        try (ShardReader reader = shard.engine().acquireReader())
+        {
+            for (ShardVectors index : vectors)
+                updates.put(index.store(), index.changesOf(reader));
+        }
+        views.refreshed(shard, updates);
+        for (ShardVectors index : vectors)
+            index.afterRefresh();
     }
 
     /**
@@ -2335,7 +2547,7 @@ public final class ShardQueue
      */
     public boolean isOverMemoryShare(long bufferShare)
     {
-        return versions.currentBytes() >= pool.versionMapShare()
+        return unrefreshedBytes() >= pool.versionMapShare()
                || shard.engine().statistics().bufferedBytes() >= bufferShare / 4;
     }
 
@@ -2528,7 +2740,14 @@ public final class ShardQueue
                 reader = shard.engine().acquireReader();
             }
             StoredDocument document = reader.lookup(key);
-            return document == null ? null : VersionMap.Entry.of(document);
+            if (document == null)
+                return null;
+            if (vectors.isEmpty())
+                return VersionMap.Entry.of(document);
+            PathIndexValues.Builder named = PathIndexValues.builder();
+            for (ShardVectors index : vectors)
+                index.addNamed(document, named);
+            return VersionMap.Entry.of(document, named.build());
         }
 
         @Override
@@ -2909,6 +3128,8 @@ public final class ShardQueue
             {
                 engine.deleteAll();
                 appliedChanges.incrementAndGet();
+                for (ShardVectors index : vectors)
+                    index.deleted(ShardSlices.tokens(slice()));
                 written = refreshLocked();
                 // a refresh that follows a failed one keeps the versions put since; after the refresh, which shows
                 // the shard empty: until then a reader may still show the documents

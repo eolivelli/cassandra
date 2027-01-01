@@ -42,9 +42,6 @@ import org.apache.cassandra.utils.Throwables;
  */
 public final class IndexShard implements AutoCloseable
 {
-    /** This release maintains no vector index. */
-    private static final Set<String> MAINTAINED_VECTOR_INDEXES = Set.of();
-
     private final ShardEngine engine;
     /** What {@link #engine()} gives: the engine, or once a queue writes to the shard, the view of others. */
     private volatile ShardEngine exposed;
@@ -52,6 +49,9 @@ public final class IndexShard implements AutoCloseable
     private final DedicatedPaths dedicatedPaths;
     private volatile ShardCommitData lastCommit;
     private volatile Map<String, String> pathIndexes;
+    /** The nonces of the vector indexes whose ids every document written here has. */
+    private volatile Set<String> vectorIndexes = Set.of();
+    private volatile ShardEngine.CommitStep beforeDurable = () -> {};
 
     private IndexShard(ShardEngine engine,
                        IPartitioner partitioner,
@@ -81,7 +81,7 @@ public final class IndexShard implements AutoCloseable
                                     int maxPaths) throws IOException
     {
         DedicatedPaths paths = DedicatedPaths.restore(maxPaths, first.dedicatedPaths());
-        CommitData data = first.toCommitData(partitioner, MAINTAINED_VECTOR_INDEXES);
+        CommitData data = first.toCommitData(partitioner, Set.of());
         ShardEngine engine = factory.create(directory, data, first.state());
         return new IndexShard(engine, partitioner, paths, first);
     }
@@ -134,12 +134,13 @@ public final class IndexShard implements AutoCloseable
                                                             : journalSequence;
         // read before the engine fixes the documents of the commit, which then have the fields of these
         Map<String, String> named = pathIndexes;
+        Set<String> maintained = vectorIndexes;
         ShardCommitData[] committed = new ShardCommitData[1];
         long sequence = engine.commit(() -> {
             // the set is read once the engine has fixed the documents of the commit, so that it covers them
             committed[0] = previous.next(named, previous.state(), dedicatedPaths.paths(), bootCounter, needed);
-            return committed[0].toCommitData(partitioner, MAINTAINED_VECTOR_INDEXES);
-        });
+            return committed[0].toCommitData(partitioner, maintained);
+        }, beforeDurable);
         lastCommit = committed[0];
         return sequence;
     }
@@ -193,6 +194,18 @@ public final class IndexShard implements AutoCloseable
     public void setPathIndexes(Map<String, String> pathIndexes)
     {
         this.pathIndexes = Map.copyOf(pathIndexes);
+    }
+
+    /**
+     * The documents written from now on have the ids of these vector indexes, which the next commits name.
+     *
+     * @param nonces of the vector indexes
+     * @param sync makes the vectors durable that the documents applied so far name; each commit waits for it
+     */
+    public synchronized void maintainVectors(Set<String> nonces, ShardEngine.CommitStep sync)
+    {
+        vectorIndexes = Set.copyOf(nonces);
+        beforeDurable = sync;
     }
 
     public DedicatedPaths dedicatedPaths()
