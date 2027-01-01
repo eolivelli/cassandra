@@ -18,6 +18,7 @@ package org.apache.cassandra.index.json.vector;
 import java.io.IOException;
 import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
+import java.nio.file.NoSuchFileException;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -27,6 +28,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executor;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -53,15 +55,19 @@ final class StoreDirectory
     final MemoryLocker locker;
     /** Closes, unlocks and deletes what searches have used, which can take long. */
     final Executor cleaner;
+    /** Reads the files of an opened store into memory, which takes longer. */
+    final Executor loader;
 
     /** How many objects have each file open. */
     private final Map<Path, Integer> users = new HashMap<>();
     /** What is deleted when the last of them closes it. */
     private final Set<Path> unwanted = new HashSet<>();
     private volatile boolean isClosed;
+    /** The sets of files that the store does not have any more, and that somebody still holds. */
+    final Set<FileSet> replacedSets = ConcurrentHashMap.newKeySet();
 
     StoreDirectory(Path path, StoreId id, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker,
-                   Executor cleaner)
+                   Executor cleaner, Executor loader)
     {
         this.path = path;
         this.id = id;
@@ -69,6 +75,7 @@ final class StoreDirectory
         this.similarity = similarity;
         this.locker = locker;
         this.cleaner = cleaner;
+        this.loader = loader;
     }
 
     boolean isClosed()
@@ -205,6 +212,29 @@ final class StoreDirectory
                 return true;
         }
         return false;
+    }
+
+    /** @return the bytes of the files that are deleted after their last use */
+    long unwantedBytes() throws IOException
+    {
+        List<Path> files;
+        synchronized (this)
+        {
+            files = new ArrayList<>(unwanted);
+        }
+        long bytes = 0;
+        for (Path file : files)
+        {
+            try
+            {
+                bytes += Files.size(file);
+            }
+            catch (NoSuchFileException e)
+            {
+                // deleted meanwhile
+            }
+        }
+        return bytes;
     }
 
     /**

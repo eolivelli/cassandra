@@ -100,13 +100,16 @@ public final class VectorStoreFiles implements Closeable
         final VectorSimilarityFunction similarity;
         final MemoryLocker locker;
         final Executor cleaner;
+        final Executor loader;
 
         /**
          * @param cleaner runs what would keep a search waiting: it closes, unlocks and deletes files that are not used any
-         * more, and reads the files of an opened store into memory. Its threads are not interrupted
+         * more
+         * @param loader reads the files of an opened store into memory, which can take minutes. What the cleaner does frees
+         * memory and disk and is not to wait for it: they share no thread. No thread of the two is interrupted
          */
         public Options(String nonce, int dimension, VectorSimilarityFunction similarity, MemoryLocker locker,
-                       Executor cleaner)
+                       Executor cleaner, Executor loader)
         {
             if (dimension <= 0)
                 throw new IllegalArgumentException("A vector cannot have the dimension " + dimension);
@@ -115,6 +118,7 @@ public final class VectorStoreFiles implements Closeable
             this.similarity = similarity;
             this.locker = locker;
             this.cleaner = cleaner;
+            this.loader = loader;
         }
     }
 
@@ -122,7 +126,7 @@ public final class VectorStoreFiles implements Closeable
     {
         return new StoreDirectory(stores.toAbsolutePath().resolve(options.nonce).resolve(Long.toString(incarnation)),
                                   new StoreId(options.nonce, incarnation), options.dimension, options.similarity,
-                                  options.locker, options.cleaner);
+                                  options.locker, options.cleaner, options.loader);
     }
 
     /**
@@ -274,11 +278,12 @@ public final class VectorStoreFiles implements Closeable
     {
         for (VectorSegment segment : segments)
         {
-            if (!segment.tryAcquire())
-                continue;
             try
             {
-                directory.cleaner.execute(() -> {
+                directory.loader.execute(() -> {
+                    // a segment that is replaced meanwhile does not wait for its turn to be deleted
+                    if (!segment.tryAcquire())
+                        return;
                     try
                     {
                         segment.loadInMemory();
@@ -295,7 +300,8 @@ public final class VectorStoreFiles implements Closeable
             }
             catch (RejectedExecutionException e)
             {
-                segment.release();
+                // the process ends
+                return;
             }
         }
     }
@@ -363,6 +369,24 @@ public final class VectorStoreFiles implements Closeable
             if (files.tryAcquire())
                 return files;
         }
+    }
+
+    /**
+     * @return for how long the oldest {@link FileSet} that somebody still holds has been replaced, 0 when there is none. One
+     * that is never released keeps its files on the disk, and in memory
+     */
+    public long oldestReplacedNanos()
+    {
+        long oldest = 0;
+        for (FileSet files : directory.replacedSets)
+            oldest = Math.max(oldest, files.replacedNanos());
+        return oldest;
+    }
+
+    /** @return the bytes of the files that were replaced and are not deleted yet, since somebody holds them */
+    public long bytesToDelete() throws IOException
+    {
+        return directory.unwantedBytes();
     }
 
     public interface FileSetAction
@@ -723,7 +747,7 @@ public final class VectorStoreFiles implements Closeable
         // not under the monitor: the executor can run what follows the last release on this thread
         for (SharedFiles files : change.added())
             files.release();
-        old.release();
+        old.releaseReplaced();
         // what remains is only a matter of space
         directory.delete(unlisted);
     }
@@ -866,7 +890,7 @@ public final class VectorStoreFiles implements Closeable
             if (!openUnreadable(old, openedSegments))
                 return true;
         }
-        old.release();
+        old.releaseReplaced();
         loadInMemory(openedSegments);
         return !hasUnreadable(current);
     }
@@ -938,6 +962,6 @@ public final class VectorStoreFiles implements Closeable
                 return;
             directory.close();
         }
-        current.release();
+        current.releaseReplaced();
     }
 }

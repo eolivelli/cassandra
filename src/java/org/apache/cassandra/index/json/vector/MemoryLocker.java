@@ -16,12 +16,14 @@
 package org.apache.cassandra.index.json.vector;
 
 import java.nio.ByteBuffer;
-import javax.annotation.Nullable;
+
+import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 /**
  * Keeps mapped files in memory, within the limits of the node. The stores call it for the ids, the codes and the shared
- * nodes of a segment, in pieces: a lock or an unlock of a large range stops every other mapping of the process for as
- * long as it takes.
+ * nodes of a segment: first the space for a whole file is reserved, then the file is locked in pieces, since a lock or an
+ * unlock of a large range stops every other mapping of the process for as long as it takes. A file is locked whole or not
+ * at all.
  */
 public interface MemoryLocker
 {
@@ -32,9 +34,20 @@ public interface MemoryLocker
     MemoryLocker NONE = new MemoryLocker()
     {
         @Override
-        public String lock(ByteBuffer piece)
+        public boolean reserve(long bytes)
         {
-            return "disabled";
+            return false;
+        }
+
+        @Override
+        public void free(long bytes)
+        {
+        }
+
+        @Override
+        public MlockResult lock(ByteBuffer piece)
+        {
+            return MlockResult.UNSUPPORTED;
         }
 
         @Override
@@ -44,13 +57,21 @@ public interface MemoryLocker
     };
 
     /**
+     * @param bytes those of a file
+     * @return whether the file can be locked: {@link #free} gives the space back
+     */
+    boolean reserve(long bytes);
+
+    /** Called after the last piece of a file is unlocked and unmapped, or when one could not be locked. */
+    void free(long bytes);
+
+    /**
      * Blocks until the piece is in memory: it is called neither by a read nor under a lock that a read takes.
      *
      * @param piece a part of a mapping that begins at a page, and has no page in common with another piece
-     * @return why the piece is not locked, {@code null} when it is
+     * @return whether the piece is locked. When it is not, the earlier ones of the file are unlocked
      */
-    @Nullable
-    String lock(ByteBuffer piece);
+    MlockResult lock(ByteBuffer piece);
 
     /**
      * Called once for each piece that was locked, before it is unmapped.

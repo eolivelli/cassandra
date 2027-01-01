@@ -112,7 +112,7 @@ public class VectorLogTest
 
     private StoreDirectory directory(StoreId store)
     {
-        return new StoreDirectory(root, store, DIMENSION, VectorData.COSINE, MemoryLocker.NONE, Runnable::run);
+        return new StoreDirectory(root, store, DIMENSION, VectorData.COSINE, MemoryLocker.NONE, Runnable::run, Runnable::run);
     }
 
     /** Opens the file again and replays it. */

@@ -41,6 +41,7 @@ import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
+import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.openResources;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -210,28 +211,48 @@ public class VectorFilesTest
         assertThat(openResources(folder.getRoot().toPath())).isEqualTo(before);
     }
 
-    /** Pieces are locked until one is refused, the next call goes on there, and the last ones are unlocked one by one. */
+    /** A file is locked whole, in pieces, or not at all. */
     @Test
     public void testPiecesAreLocked() throws IOException
     {
         List<Integer> locked = new ArrayList<>();
+        long[] reserved = new long[1];
+        long[] limit = { 1015 };
         int[] allowed = { 3 };
         MemoryLocker locker = new MemoryLocker()
         {
             @Override
-            public String lock(ByteBuffer piece)
+            public boolean reserve(long bytes)
+            {
+                if (bytes > limit[0])
+                    return false;
+                reserved[0] += bytes;
+                return true;
+            }
+
+            @Override
+            public void free(long bytes)
+            {
+                assertThat(locked).isEmpty();
+                reserved[0] -= bytes;
+            }
+
+            @Override
+            public MlockResult lock(ByteBuffer piece)
             {
                 if (locked.size() == allowed[0])
-                    return "limit";
+                    return MlockResult.LIMIT_OR_UNMAPPED;
+                if (allowed[0] < 0)
+                    throw new IllegalStateException("broken");
                 locked.add(piece.capacity());
-                return null;
+                return MlockResult.LOCKED;
             }
 
             @Override
             public void unlock(ByteBuffer piece)
             {
                 piece.get(0);
-                locked.remove((Integer) piece.capacity());
+                assertThat(locked.remove((Integer) piece.capacity())).isTrue();
                 throw new IllegalStateException("The mapping goes all the same");
             }
         };
@@ -243,17 +264,28 @@ public class VectorFilesTest
             MappedFile mapped = new MappedFile(input, 9, 16, 200);
             assertThat(mapped.mappedBytes()).isEqualTo(1016);
             assertThat(mapped.lock(locker)).isFalse();
-            assertThat(mapped.lockedBytes()).isEqualTo(528);
-            assertThat(mapped.lockFailure()).isEqualTo("limit");
+            assertThat(mapped.lockFailure()).isEqualTo("the node locks no more files");
+            limit[0]++;
+            assertThat(mapped.lock(locker)).isFalse();
+            assertThat(mapped.lockFailure()).isEqualTo("LIMIT_OR_UNMAPPED");
+            allowed[0] = -1;
+            assertThatThrownBy(() -> mapped.lock(locker)).isInstanceOf(IllegalStateException.class).hasMessage("broken");
+            // nothing stays locked, for a smaller file to have the space
+            assertThat(locked).isEmpty();
+            assertThat(reserved[0]).isZero();
+            assertThat(mapped.lockedBytes()).isZero();
             mapped.readAhead();
+
             allowed[0] = 100;
             assertThat(mapped.lock(locker)).isTrue();
             assertThat(mapped.lock(locker)).isTrue();
             assertThat(locked).containsExactly(200, 200, 128, 200, 200, 88);
+            assertThat(reserved[0]).isEqualTo(1016);
             assertThat(mapped.lockedBytes()).isEqualTo(1016);
             assertThat(mapped.lockFailure()).isNull();
             mapped.close();
             assertThat(locked).isEmpty();
+            assertThat(reserved[0]).isZero();
         }
         assertThat(openResources(folder.getRoot().toPath())).isEqualTo(before);
     }

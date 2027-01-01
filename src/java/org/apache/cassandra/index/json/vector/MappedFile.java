@@ -18,7 +18,6 @@ package org.apache.cassandra.index.json.vector;
 import java.io.Closeable;
 import java.io.IOException;
 import java.nio.ByteBuffer;
-import java.util.BitSet;
 import javax.annotation.Nullable;
 
 import com.google.common.annotations.VisibleForTesting;
@@ -26,6 +25,7 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import org.apache.cassandra.io.util.FileUtils;
+import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 /**
  * A file mapped for reading, in several mappings when it is longer than one can be. Each overlaps the next, so that an
@@ -47,10 +47,9 @@ final class MappedFile implements Closeable
     private final long length;
     private final long mappedBytes;
     private final ByteBuffer[] chunks;
-    /** By chunk, its pieces that are locked in memory. */
-    private final BitSet[] locked;
-    private MemoryLocker locker = MemoryLocker.NONE;
-    private volatile long lockedBytes;
+    /** That of the whole file, when it is locked in memory. */
+    @Nullable
+    private volatile MemoryLocker lockedBy;
     @Nullable
     private volatile String lockFailure;
     /** Keeps the reads of {@link #readAhead}, of which nothing else is used. */
@@ -69,7 +68,6 @@ final class MappedFile implements Closeable
         this.pieceBytes = pieceBytes;
         length = file.size();
         chunks = new ByteBuffer[Math.toIntExact((length + (1L << chunkBits) - 1) >>> chunkBits)];
-        locked = new BitSet[chunks.length];
         long bytes = 0;
         try
         {
@@ -77,7 +75,6 @@ final class MappedFile implements Closeable
             {
                 long start = (long) i << chunkBits;
                 chunks[i] = file.map(start, Math.min(length - start, (1L << chunkBits) + overlapBytes));
-                locked[i] = new BitSet();
                 bytes += chunks[i].capacity();
             }
         }
@@ -160,55 +157,90 @@ final class MappedFile implements Closeable
     }
 
     /**
-     * Locks the pieces that are not locked yet, until the locker refuses one. It can take as long as the read of the
-     * file.
+     * Locks the whole file, piece by piece. It can take as long as the read of the file.
      *
-     * @return whether the whole file is locked
+     * @return whether the file is locked: when it is not, no piece is
      */
     synchronized boolean lock(MemoryLocker locker)
     {
-        this.locker = locker;
-        for (int i = 0; i < chunks.length; i++)
+        if (lockedBy != null)
+            return true;
+        if (!locker.reserve(mappedBytes))
         {
-            for (int p = 0; p < pieces(chunks[i]); p++)
+            lockFailure = "the node locks no more files";
+            return false;
+        }
+        int count = 0;
+        boolean isLocked = false;
+        try
+        {
+            MlockResult result = MlockResult.LOCKED;
+            for (int i = 0; i < chunks.length && result == MlockResult.LOCKED; i++)
             {
-                if (locked[i].get(p))
-                    continue;
-                ByteBuffer piece = piece(chunks[i], p);
-                lockFailure = locker.lock(piece);
-                if (lockFailure != null)
-                    return false;
-                locked[i].set(p);
-                lockedBytes += piece.capacity();
+                for (int p = 0; p < pieces(chunks[i]) && result == MlockResult.LOCKED; p++)
+                {
+                    result = locker.lock(piece(chunks[i], p));
+                    if (result == MlockResult.LOCKED)
+                        count++;
+                }
+            }
+            isLocked = result == MlockResult.LOCKED;
+            lockFailure = isLocked ? null : result.name();
+        }
+        finally
+        {
+            if (isLocked)
+            {
+                lockedBy = locker;
+            }
+            else
+            {
+                unlock(locker, count);
+                locker.free(mappedBytes);
             }
         }
-        return true;
+        return isLocked;
+    }
+
+    /** Unlocks the first pieces. */
+    private void unlock(MemoryLocker locker, int count)
+    {
+        for (int i = 0; i < chunks.length && count > 0; i++)
+        {
+            for (int p = 0; p < pieces(chunks[i]) && count > 0; p++)
+            {
+                count--;
+                try
+                {
+                    locker.unlock(piece(chunks[i], p));
+                }
+                catch (RuntimeException e)
+                {
+                    // the lock goes with the mapping
+                    logger.warn("Cannot unlock a mapped file", e);
+                }
+            }
+        }
     }
 
     /**
-     * Reads the pages of the pieces that are not locked, for the first searches not to wait for each. The system drops
-     * them again when it needs the memory.
+     * Reads the pages of a file that is not locked, for the first searches not to wait for each. The system drops them
+     * again when it needs the memory.
      */
-    synchronized void readAhead()
+    void readAhead()
     {
         int sum = 0;
-        for (int i = 0; i < chunks.length; i++)
+        for (ByteBuffer chunk : chunks)
         {
-            for (int p = 0; p < pieces(chunks[i]); p++)
-            {
-                if (locked[i].get(p))
-                    continue;
-                ByteBuffer piece = piece(chunks[i], p);
-                for (int position = 0; position < piece.capacity(); position += PAGE_BYTES)
-                    sum += piece.get(position);
-            }
+            for (int position = 0; position < chunk.capacity(); position += PAGE_BYTES)
+                sum += chunk.get(position);
         }
         readAhead = sum;
     }
 
     long lockedBytes()
     {
-        return lockedBytes;
+        return lockedBy == null ? 0 : mappedBytes;
     }
 
     /** @return the bytes of all the mappings, a little more than the length of the file when there are several */
@@ -217,42 +249,28 @@ final class MappedFile implements Closeable
         return mappedBytes;
     }
 
-    /** @return why a part of the file is not locked, {@code null} when all of it is or nobody has tried */
+    /** @return why the file is not locked, {@code null} when it is or nobody has tried */
     @Nullable
     String lockFailure()
     {
         return lockFailure;
     }
 
-    /** The mapping goes in any case, and the lock with it. */
-    private void unlock(ByteBuffer piece)
-    {
-        try
-        {
-            locker.unlock(piece);
-        }
-        catch (RuntimeException e)
-        {
-            logger.warn("Cannot unlock a mapped file", e);
-        }
-    }
-
     @Override
     public synchronized void close()
     {
+        MemoryLocker locker = lockedBy;
+        if (locker != null)
+            unlock(locker, Integer.MAX_VALUE);
         for (int i = 0; i < chunks.length; i++)
         {
             ByteBuffer chunk = chunks[i];
-            if (chunk == null)
-                continue;
-            if (locked[i] != null)
-            {
-                for (int p = locked[i].nextSetBit(0); p >= 0; p = locked[i].nextSetBit(p + 1))
-                    unlock(piece(chunk, p));
-            }
             chunks[i] = null;
-            FileUtils.clean(chunk);
+            if (chunk != null)
+                FileUtils.clean(chunk);
         }
-        lockedBytes = 0;
+        lockedBy = null;
+        if (locker != null)
+            locker.free(mappedBytes);
     }
 }

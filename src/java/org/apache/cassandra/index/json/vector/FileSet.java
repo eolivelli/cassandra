@@ -23,6 +23,8 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 
+import static org.apache.cassandra.utils.Clock.Global.nanoTime;
+
 /**
  * The segments, logs and codebooks of one version of the manifest: a vector of the store is in one of them, whatever
  * changes run. It never changes, and a change puts another set in its place. Whoever holds a reference to the set can
@@ -37,6 +39,7 @@ public final class FileSet
     private final List<Codebook> codebooks;
     /** The store has the first one while the set is the current one. */
     private final AtomicInteger references = new AtomicInteger(1);
+    private volatile long replacedAt;
 
     /**
      * Acquires the files.
@@ -142,7 +145,22 @@ public final class FileSet
                                             + " were released more often than acquired");
         if (left > 0)
             return;
+        directory.replacedSets.remove(this);
         for (SharedFiles files : all())
             files.release();
+    }
+
+    /** Gives back the reference of the store, which does not have the set any more. */
+    void releaseReplaced()
+    {
+        replacedAt = nanoTime();
+        directory.replacedSets.add(this);
+        release();
+    }
+
+    /** @return for how long the store has not had the set */
+    long replacedNanos()
+    {
+        return nanoTime() - replacedAt;
     }
 }

@@ -23,7 +23,8 @@ import org.apache.cassandra.index.json.engine.Bytes;
 
 /**
  * The vectors that a segment is written from, by ordinal: in ascending order of their ids as unsigned numbers. For one
- * thread.
+ * thread, and for the writer only: each step back to an earlier vector can read all of them again, so a graph, which is
+ * built in random order, is not built from it.
  */
 public interface VectorSource
 {

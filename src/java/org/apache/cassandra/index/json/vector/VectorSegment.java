@@ -329,6 +329,7 @@ public final class VectorSegment extends SharedFiles
         return available(keys);
     }
 
+    /** Nothing new is to use it: segments will keep no vectors in full precision, and then it goes. */
     public FullVectors fullVectors() throws IOException
     {
         return new FullVectors(available(graphFile), entry.fullVectorsOffset, entry.fullVectorsLength(directory.dimension),
@@ -376,7 +377,7 @@ public final class VectorSegment extends SharedFiles
     /**
      * The tokens and the keys are verified first, and the vectors while they are read: {@link VectorSource#finish} tells
      * whether what was read is intact. Damage makes this segment {@link FileState#LOST}. Vectors that the caller leaves
-     * out are read too, so this is not for reads in any order: see {@link #fullVectors}.
+     * out are read too.
      *
      * @return the vectors, to write another segment: also of one that is {@link FileState#REBUILDABLE}
      */

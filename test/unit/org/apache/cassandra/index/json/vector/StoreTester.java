@@ -58,13 +58,18 @@ final class StoreTester
 
     static VectorStoreFiles.Options options(int dimension)
     {
+        return options(dimension, MemoryLocker.NONE);
+    }
+
+    static VectorStoreFiles.Options options(int dimension, MemoryLocker locker)
+    {
         // what is released is closed at once, for the tests to look at
-        return new VectorStoreFiles.Options(NONCE, dimension, COSINE, MemoryLocker.NONE, Runnable::run);
+        return new VectorStoreFiles.Options(NONCE, dimension, COSINE, locker, Runnable::run, Runnable::run);
     }
 
     static StoreDirectory directory(Path path, int dimension, VectorSimilarityFunction similarity)
     {
-        return new StoreDirectory(path, new StoreId(NONCE, 1), dimension, similarity, MemoryLocker.NONE, Runnable::run);
+        return new StoreDirectory(path, new StoreId(NONCE, 1), dimension, similarity, MemoryLocker.NONE, Runnable::run, Runnable::run);
     }
 
     static final class Source implements VectorSource

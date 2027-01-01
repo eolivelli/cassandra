@@ -50,6 +50,7 @@ import io.github.jbellis.jvector.vector.types.VectorFloat;
 import org.apache.cassandra.distributed.shared.WithProperties;
 import org.apache.cassandra.index.json.engine.Bytes;
 import org.apache.cassandra.index.json.engine.OperationStoppedException;
+import org.apache.cassandra.index.json.fault.CrashKind;
 import org.apache.cassandra.index.json.fault.Fault;
 import org.apache.cassandra.index.json.fault.FaultRule;
 import org.apache.cassandra.index.json.fault.FaultyFileSystem;
@@ -58,6 +59,7 @@ import org.apache.cassandra.index.json.fault.FileFaults;
 import org.apache.cassandra.index.json.vector.StoreTester.Source;
 import org.apache.cassandra.index.json.vector.VectorFileHeader.Kind;
 import org.apache.cassandra.index.json.vector.VectorSegment.Part;
+import org.apache.cassandra.utils.INativeLibrary.MlockResult;
 
 import static org.apache.cassandra.index.json.vector.StoreTester.NONCE;
 import static org.apache.cassandra.index.json.vector.StoreTester.NVQ_DIMENSION;
@@ -1324,20 +1326,68 @@ public class VectorStoreFilesTest
     {
         List<Runnable> tasks = new ArrayList<>();
         List<ByteBuffer> locked = new ArrayList<>();
-        VectorStoreFiles.Options options = new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker(locked, new AtomicBoolean()), tasks::add);
+        VectorStoreFiles.Options options = new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker(locked, new AtomicBoolean()), tasks::add, Runnable::run);
         VectorStoreFiles store = VectorStoreFiles.create(stores, options, BOOT);
         store.change().add(write(store, source(20, NVQ_DIMENSION, 1))).commit();
         FileSet searched = store.acquire();
         store.change().removeAll().commit();
+        assertThat(store.bytesToDelete()).isPositive();
+        assertThat(store.oldestReplacedNanos()).isPositive();
         searched.release();
+        assertThat(store.oldestReplacedNanos()).isZero();
         assertThat(locked).hasSize(1);
         assertThat(names(directory(1))).contains("graph-1");
         assertThat(tasks).hasSize(1);
         tasks.remove(0).run();
         assertThat(locked).isEmpty();
         assertThat(names(directory(1))).containsExactly("manifest-3", "manifest-3.copy");
+        assertThat(store.bytesToDelete()).isZero();
         store.close();
         assertThat(tasks).isEmpty();
+    }
+
+    /** What is replaced while the files of a start are still read does not wait for them. */
+    @Test
+    public void testDeletionsDoNotWaitForTheLoadOfAStart() throws IOException
+    {
+        Source source = source(20, NVQ_DIMENSION, 1);
+        VectorStoreFiles created = create();
+        created.change().add(write(created, source)).add(write(created, source)).commit();
+        created.close();
+
+        List<Runnable> loads = new ArrayList<>();
+        List<ByteBuffer> locked = new ArrayList<>();
+        VectorStoreFiles store = VectorStoreFiles.open(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker(locked, new AtomicBoolean()),
+                                                                                            Runnable::run, loads::add), BOOT);
+        assertThat(loads).hasSize(2);
+        store.change().remove(1).commit();
+        assertThat(names(directory(1))).doesNotContain("graph-1").contains("graph-2");
+        for (Runnable load : loads)
+            load.run();
+        assertThat(locked).hasSize(1);
+        store.close();
+        assertThat(locked).isEmpty();
+    }
+
+    /** The machine crashes after a repair, and then the copy that was intact is damaged. */
+    @Test
+    public void testRepairedCopyIsDurable() throws IOException
+    {
+        FaultyFileSystem disk = FaultyFileSystem.create(FileSystems.getDefault(), faults);
+        stores = disk.getPath(stores.toString());
+        VectorStoreFiles store = create();
+        store.change().add(store.newCodebook(quantization(source(300, NVQ_DIMENSION, 1), false), 1, 300)).commit();
+        store.close();
+        for (String name : List.of("manifest-2", "codebook-1"))
+        {
+            FileDamage.flip(directory(1).resolve(name), 70, 1);
+            open().close();
+            disk.crash(CrashKind.MACHINE, stores).restore();
+            FileDamage.flip(directory(1).resolve(name + ".copy"), 70, 1);
+            store = open();
+            assertThat(files(store).codebooks()).hasSize(1).allMatch(codebook -> codebook.state() == FileState.READY);
+            store.close();
+        }
     }
 
     @Test
@@ -1417,12 +1467,23 @@ public class VectorStoreFilesTest
         return new MemoryLocker()
         {
             @Override
-            public String lock(ByteBuffer piece)
+            public boolean reserve(long bytes)
+            {
+                return true;
+            }
+
+            @Override
+            public void free(long bytes)
+            {
+            }
+
+            @Override
+            public MlockResult lock(ByteBuffer piece)
             {
                 if (isFull.get())
-                    return "limit";
+                    return MlockResult.TRY_AGAIN;
                 locked.add(piece);
-                return null;
+                return MlockResult.LOCKED;
             }
 
             @Override
@@ -1456,7 +1517,7 @@ public class VectorStoreFilesTest
         int[] nodes = new int[299];
         Arrays.setAll(nodes, i -> i + 1);
 
-        VectorStoreFiles store = VectorStoreFiles.create(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker, Runnable::run), BOOT);
+        VectorStoreFiles store = VectorStoreFiles.create(stores, options(NVQ_DIMENSION, locker), BOOT);
         Codebook codebook = store.newCodebook(quantization(source, false), 1, 300);
         PQVectors encoded = encode(codebook.quantization(), source);
         VectorSegment segment = store.newSegment(source, graph(source, COSINE, nodes)).sharedNodes(lists).codes(codebook, encoded::get).write();
@@ -1472,12 +1533,12 @@ public class VectorStoreFilesTest
         assertThat(locked).isEmpty();
 
         isFull.set(true);
-        store = VectorStoreFiles.open(stores, new VectorStoreFiles.Options(NONCE, NVQ_DIMENSION, COSINE, locker, Runnable::run), BOOT);
+        store = VectorStoreFiles.open(stores, options(NVQ_DIMENSION, locker), BOOT);
         segment = only(store);
         assertHolds(segment, source);
         assertThat(segment.lockedBytes()).isZero();
         assertThat(segment.unlockedBytes()).isEqualTo(bytes);
-        assertThat(segment.lockFailure()).isEqualTo("limit");
+        assertThat(segment.lockFailure()).isEqualTo("TRY_AGAIN");
         isFull.set(false);
         segment.lockInMemory();
         segment.lockInMemory();
