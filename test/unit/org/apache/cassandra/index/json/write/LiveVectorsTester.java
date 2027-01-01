@@ -393,14 +393,34 @@ final class LiveVectorsTester implements AutoCloseable
     /** @return the ids that the last commit of a shard names */
     Set<Long> committed(QueueFixture.Shard shard) throws IOException
     {
+        Set<Long> ids = new HashSet<>();
+        for (int index = 0; index < indexes; index++)
+            ids.addAll(committed(shard, index));
+        return ids;
+    }
+
+    private Set<Long> committed(QueueFixture.Shard shard, int index) throws IOException
+    {
         try (PinnedCommit commit = shard.shard.engine().pinLastCommit();
              ShardReader reader = commit.openReader())
         {
-            Set<Long> ids = new HashSet<>();
-            for (int index = 0; index < indexes; index++)
-                ids.addAll(named(reader, index).keySet());
-            return ids;
+            return named(reader, index).keySet();
         }
+    }
+
+    /** @return the ids that the last commits name and that the store of the index does not have */
+    Set<Long> missing(int index) throws IOException
+    {
+        Set<Long> missing = new HashSet<>();
+        for (QueueFixture.Shard shard : fixture.shards)
+        {
+            for (long id : committed(shard, index))
+            {
+                if (!stores.get(index).isNamedVectorHere(id))
+                    missing.add(id);
+            }
+        }
+        return missing;
     }
 
     /**

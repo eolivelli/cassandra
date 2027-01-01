@@ -193,8 +193,11 @@ public class LiveVectorsRandomTest
         boolean isCrashDue;
         /** The indexes whose store has failed since the last crash: it misses what was written after. */
         final Set<Integer> failed = new HashSet<>();
-        /** The indexes whose store can miss what the committed documents name: they are shown again after a crash. */
-        final Set<Integer> incomplete = new HashSet<>();
+        /**
+         * The ids that the committed documents name and that their store, which had failed, did not get back when it opened:
+         * these documents had a later version by then. Another crash shows them again.
+         */
+        final Set<Long> notPutBack = new HashSet<>();
         int failures;
         int stepsWithFailure;
 
@@ -538,22 +541,27 @@ public class LiveVectorsRandomTest
             applied.putAll(committed);
             shown.clear();
             shown.putAll(committed);
-            incomplete.addAll(failed);
+            Set<Integer> hadFailed = new HashSet<>(failed);
+            Set<Long> expected = new HashSet<>(notPutBack);
+            notPutBack.clear();
             failed.clear();
             stepsWithFailure = 0;
             open();
             isNested = true;
-            for (int index : Set.copyOf(incomplete))
+            for (int index = 0; index < tester.indexes; index++)
             {
                 // it can have failed again while it opened
                 if (failed.contains(index))
                     continue;
+                Set<Long> missing = tester.missing(index);
+                if (!hadFailed.contains(index))
+                    assertThat(expected).containsAll(missing);
+                if (missing.isEmpty())
+                    continue;
                 tester.putBack(index, ofIndex(applied, index));
                 shown.clear();
                 shown.putAll(applied);
-                // what was written while it opened can replace a document before its vector is put back
-                if (applied.equals(committed))
-                    incomplete.remove(index);
+                notPutBack.addAll(tester.missing(index));
             }
             isNested = false;
         }
