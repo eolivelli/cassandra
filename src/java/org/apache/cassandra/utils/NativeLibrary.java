@@ -223,6 +223,7 @@ public class NativeLibrary implements INativeLibrary
         if (length == 0)
             return MlockResult.LOCKED;
 
+        // Linux and macOS round again when their pages are larger than these
         long start = PageAware.pageStart(address);
         long paddedLength = length + address - start;
         try
@@ -242,7 +243,7 @@ public class NativeLibrary implements INativeLibrary
                              10,
                              TimeUnit.MINUTES,
                              "Unable to lock a mapped range of {} bytes in memory, it can be read from disk again."
-                             + " Check RLIMIT_MEMLOCK and the free memory. Error: " + e.getMessage(),
+                             + " Check RLIMIT_MEMLOCK, vm.max_map_count and the free memory. Error: " + e.getMessage(),
                              length);
             // the system can fail after it has locked a part of the range, which still counts towards RLIMIT_MEMLOCK
             munlockAfterFailure(start, paddedLength);
@@ -281,6 +282,7 @@ public class NativeLibrary implements INativeLibrary
         if (length == 0)
             return true;
 
+        // Linux and macOS round again when their pages are larger than these
         long start = PageAware.pageStart(address);
         try
         {

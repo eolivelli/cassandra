@@ -31,6 +31,7 @@ import java.nio.file.Paths;
 import java.nio.file.StandardOpenOption;
 import java.util.Arrays;
 
+import ch.qos.logback.classic.Level;
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
 import ch.qos.logback.core.read.ListAppender;
@@ -181,19 +182,27 @@ public class NativeLibraryTest
     {
         assumeLockable(4 * PAGE_SIZE);
         MappedByteBuffer buffer = map(8 * PAGE_SIZE);
-        long address = address(buffer);
-        long before = lockedBytes();
+        try
+        {
+            long address = address(buffer);
+            long before = lockedBytes();
 
-        Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
-        Assert.assertEquals(before + 4 * PAGE_SIZE, lockedBytes());
+            Assert.assertEquals(MlockResult.LOCKED,
+                                INativeLibrary.instance.tryMlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
+            Assert.assertEquals(before + 4 * PAGE_SIZE, lockedBytes());
 
-        // a second lock of the same range is undone by one unlock
-        Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
-        Assert.assertEquals(before + 4 * PAGE_SIZE, lockedBytes());
+            // a second lock of the same range is undone by one unlock
+            Assert.assertEquals(MlockResult.LOCKED,
+                                INativeLibrary.instance.tryMlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
+            Assert.assertEquals(before + 4 * PAGE_SIZE, lockedBytes());
 
-        Assert.assertTrue(INativeLibrary.instance.tryMunlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
-        Assert.assertEquals(before, lockedBytes());
-        FileUtils.clean(buffer);
+            Assert.assertTrue(INativeLibrary.instance.tryMunlock(address + PAGE_SIZE, 4 * PAGE_SIZE));
+            Assert.assertEquals(before, lockedBytes());
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
     }
 
     @Test
@@ -201,16 +210,22 @@ public class NativeLibraryTest
     {
         assumeLockable(2 * PAGE_SIZE);
         MappedByteBuffer buffer = map(4 * PAGE_SIZE);
-        // the last byte of the second page and the first one of the third
-        long address = address(buffer) + 2 * PAGE_SIZE - 1;
-        long before = lockedBytes();
+        try
+        {
+            // the last byte of the second page and the first one of the third
+            long address = address(buffer) + 2 * PAGE_SIZE - 1;
+            long before = lockedBytes();
 
-        Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address, 2));
-        Assert.assertEquals(before + 2 * PAGE_SIZE, lockedBytes());
+            Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address, 2));
+            Assert.assertEquals(before + 2 * PAGE_SIZE, lockedBytes());
 
-        Assert.assertTrue(INativeLibrary.instance.tryMunlock(address, 2));
-        Assert.assertEquals(before, lockedBytes());
-        FileUtils.clean(buffer);
+            Assert.assertTrue(INativeLibrary.instance.tryMunlock(address, 2));
+            Assert.assertEquals(before, lockedBytes());
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
     }
 
     @Test
@@ -218,13 +233,19 @@ public class NativeLibraryTest
     {
         assumeLinux();
         MappedByteBuffer buffer = map(PAGE_SIZE);
-        long before = lockedBytes();
+        try
+        {
+            long before = lockedBytes();
 
-        // without a special case, the system would lock the page of an address that is not at a page boundary
-        Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address(buffer) + 1, 0));
-        Assert.assertEquals(before, lockedBytes());
-        Assert.assertTrue(INativeLibrary.instance.tryMunlock(address(buffer) + 1, 0));
-        FileUtils.clean(buffer);
+            // without a special case, the system would lock the page of an address that is not at a page boundary
+            Assert.assertEquals(MlockResult.LOCKED, INativeLibrary.instance.tryMlock(address(buffer) + 1, 0));
+            Assert.assertEquals(before, lockedBytes());
+            Assert.assertTrue(INativeLibrary.instance.tryMunlock(address(buffer) + 1, 0));
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
     }
 
     @Test
@@ -242,12 +263,36 @@ public class NativeLibraryTest
         long limit = lockLimit();
         Assume.assumeTrue("The limit is 0 or too high: " + limit, limit > 0 && limit <= 1 << 30);
         MappedByteBuffer buffer = map(limit + PAGE_SIZE);
-        long before = lockedBytes();
+        try
+        {
+            long before = lockedBytes();
 
-        Assert.assertEquals(MlockResult.LIMIT_OR_UNMAPPED,
-                            INativeLibrary.instance.tryMlock(address(buffer), limit + PAGE_SIZE));
-        Assert.assertEquals(before, lockedBytes());
-        FileUtils.clean(buffer);
+            Assert.assertEquals(MlockResult.LIMIT_OR_UNMAPPED,
+                                INativeLibrary.instance.tryMlock(address(buffer), limit + PAGE_SIZE));
+            Assert.assertEquals(before, lockedBytes());
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
+    }
+
+    @Test
+    public void testMlockNotPermitted() throws IOException
+    {
+        assumeLinux();
+        Assume.assumeFalse("The limit does not apply to this process", canExceedLimit());
+        Assume.assumeTrue("The limit is not 0", lockLimit() == 0);
+        MappedByteBuffer buffer = map(PAGE_SIZE);
+        try
+        {
+            Assert.assertEquals(MlockResult.NOT_PERMITTED,
+                                INativeLibrary.instance.tryMlock(address(buffer), PAGE_SIZE));
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
     }
 
     @Test
@@ -258,14 +303,20 @@ public class NativeLibraryTest
         try (FileChannel channel = FileChannel.open(file.toPath(), StandardOpenOption.READ, StandardOpenOption.WRITE))
         {
             MappedByteBuffer buffer = channel.map(FileChannel.MapMode.READ_WRITE, 0, 4 * PAGE_SIZE);
-            long before = lockedBytes();
-            // the system marks the whole range as locked before it finds that it cannot read the pages past the end
-            channel.truncate(PAGE_SIZE);
+            try
+            {
+                long before = lockedBytes();
+                // the system marks the whole range as locked before it finds that it cannot read the pages past the end
+                channel.truncate(PAGE_SIZE);
 
-            Assert.assertEquals(MlockResult.LIMIT_OR_UNMAPPED,
-                                INativeLibrary.instance.tryMlock(address(buffer), 4 * PAGE_SIZE));
-            Assert.assertEquals(before, lockedBytes());
-            FileUtils.clean(buffer);
+                Assert.assertEquals(MlockResult.LIMIT_OR_UNMAPPED,
+                                    INativeLibrary.instance.tryMlock(address(buffer), 4 * PAGE_SIZE));
+                Assert.assertEquals(before, lockedBytes());
+            }
+            finally
+            {
+                FileUtils.clean(buffer);
+            }
         }
     }
 
@@ -274,11 +325,17 @@ public class NativeLibraryTest
     {
         assumeLinux();
         MappedByteBuffer buffer = map(2 * PAGE_SIZE);
-        long before = lockedBytes();
+        try
+        {
+            long before = lockedBytes();
 
-        Assert.assertTrue(INativeLibrary.instance.tryMunlock(address(buffer), 2 * PAGE_SIZE));
-        Assert.assertEquals(before, lockedBytes());
-        FileUtils.clean(buffer);
+            Assert.assertTrue(INativeLibrary.instance.tryMunlock(address(buffer), 2 * PAGE_SIZE));
+            Assert.assertEquals(before, lockedBytes());
+        }
+        finally
+        {
+            FileUtils.clean(buffer);
+        }
     }
 
     @Test
@@ -315,25 +372,35 @@ public class NativeLibraryTest
         Mockito.when(wrapper.callMunlock(Mockito.any(), Mockito.anyLong())).thenThrow(error);
         NativeLibrary library = new NativeLibrary(wrapper);
 
+        assertLoggedOnce("Unable to lock", error, () -> {
+            Assert.assertEquals(expected, library.tryMlock(3 * 4096 + 10, 100));
+            Assert.assertEquals(expected, library.tryMlock(3 * 4096 + 10, 100));
+        });
+
+        InOrder inOrder = Mockito.inOrder(wrapper);
+        inOrder.verify(wrapper).callMlock(new Pointer(3 * 4096), 110);
+        inOrder.verify(wrapper).callMunlock(new Pointer(3 * 4096), 110);
+    }
+
+    private static void assertLoggedOnce(String prefix, NativeError error, Runnable calls)
+    {
+        // what earlier tests of this JVM logged must not hide the messages
+        NoSpamLogger.clearWrappedLoggersForTest();
         Logger logger = (Logger) LoggerFactory.getLogger(NativeLibrary.class);
         ListAppender<ILoggingEvent> appender = new ListAppender<>();
         appender.start();
         logger.addAppender(appender);
         try
         {
-            Assert.assertEquals(expected, library.tryMlock(3 * 4096 + 10, 100));
-            Assert.assertEquals(expected, library.tryMlock(3 * 4096 + 10, 100));
+            calls.run();
         }
         finally
         {
             logger.detachAppender(appender);
         }
-
-        InOrder inOrder = Mockito.inOrder(wrapper);
-        inOrder.verify(wrapper).callMlock(new Pointer(3 * 4096), 110);
-        inOrder.verify(wrapper).callMunlock(new Pointer(3 * 4096), 110);
         Assert.assertEquals(1, appender.list.stream()
-                                            .filter(event -> event.getFormattedMessage().startsWith("Unable to lock"))
+                                            .filter(event -> event.getLevel() == Level.WARN)
+                                            .filter(event -> event.getFormattedMessage().startsWith(prefix))
                                             .filter(event -> event.getFormattedMessage().contains(error.getMessage()))
                                             .count());
     }
@@ -345,7 +412,12 @@ public class NativeLibraryTest
         NativeError error = new NativeError("stubbed munlock error", ENOMEM);
         Mockito.when(wrapper.callMunlock(Mockito.any(), Mockito.anyLong())).thenThrow(error);
 
-        Assert.assertFalse(new NativeLibrary(wrapper).tryMunlock(4096, 100));
+        NativeLibrary library = new NativeLibrary(wrapper);
+
+        assertLoggedOnce("Unable to unlock", error, () -> {
+            Assert.assertFalse(library.tryMunlock(4096, 100));
+            Assert.assertFalse(library.tryMunlock(4096, 100));
+        });
     }
 
     @Test
@@ -386,6 +458,11 @@ public class NativeLibraryTest
 
     private static boolean canExceedLimit() throws IOException
     {
+        // the system wants the capability in the initial user namespace, and CapEff is that of the current one
+        String uidMap = Files.readString(Paths.get("/proc/self/uid_map")).trim();
+        if (!uidMap.matches("0\\s+0\\s+4294967295"))
+            return false;
+
         long capabilities = Long.parseUnsignedLong(procValue("status", "CapEff:"), 16);
         return (capabilities & (1L << CAP_IPC_LOCK)) != 0;
     }
